@@ -94,3 +94,33 @@ Le durcissement transport est intégré et vérifié par la suite de tests : lim
   s'exécute jusqu'au bout. `tool_timeout` vaut **30 s par défaut** (`.no_tool_timeout()` pour
   l'illimité) et borne la réponse, pas les effets de bord déjà engagés. `notifications/cancelled`
   n'est pas traitée, et hors flux SSE aucun drapeau n'est levé.
+
+## stdio : hors périmètre
+
+La spec MCP 2026-07-28 définit deux transports : stdio et Streamable HTTP. **LiteMCP n'implémente
+que le second.** Aucune ligne de la bibliothèque ne lit `stdin` ni n'écrit sur `stdout` (ces flux
+appartiennent à votre programme : la lib est silencieuse par design). Ce choix a trois conséquences
+qu'il vaut mieux connaître.
+
+- **Pas de surface stdio, donc rien à bloquer.** Un serveur LiteMCP n'écoute que le socket passé à
+  `bind` / `Gateway::bind`. Ce n'est pas un filtre : stdio n'est simplement pas câblé.
+- **La bibliothèque ne contrôle pas les autres processus.** Un serveur MCP écrit sans LiteMCP (autre
+  SDK, script) peut tourner en stdio sur la même machine : une crate n'agit que dans le processus qui
+  la lie. Restreindre les serveurs qu'un client MCP a le droit de lancer relève de la configuration de
+  ce client et de l'OS, pas de LiteMCP.
+- **Le modèle de menace stdio n'est pas celui du réseau.** Celui qui écrit sur le `stdin` d'un
+  processus est celui qui l'a lancé : il a déjà les droits de l'utilisateur. Une authentification au
+  niveau MCP n'y ajoute presque rien, la frontière est le compte OS. C'est pourquoi les protections de
+  LiteMCP (verrou `on_request`, vérificateur, garde `Origin`/`Host`, TLS épinglé) visent toutes le
+  transport HTTP, celui qu'un attaquant distant ou une page web peut atteindre.
+
+**Si vous câblez stdio vous-même** (une boucle qui lit `stdin` et appelle `dispatch`), le noyau
+garde ses garanties, avec deux points d'attention :
+
+- `dispatch` / `dispatch_request` appliquent le profil strict (corps sans `_meta` → `-32602`) et, dès
+  qu'un `verifier` est configuré, refusent toute requête faute d'identité (`-32023`) : il n'existe pas
+  de chemin simple qui contourne l'autorisation ;
+- `dispatch_unchecked` **saute le contrôle de profil** : ne le branchez jamais sur une entrée non
+  fiable. Et `dispatch_authenticated` fait confiance à l'`AuthContext` que vous lui passez : sur stdio,
+  cette identité ne vaut que ce que vaut votre code (en pratique, celle de l'utilisateur qui a lancé le
+  processus).

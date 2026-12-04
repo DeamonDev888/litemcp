@@ -12,6 +12,10 @@ Format : [Keep a Changelog](https://keepachangelog.com/) — versioning : SemVer
 
 ## [Unreleased]
 
+### Documentation
+
+- **SECURITE : section « stdio : hors périmètre »** : LiteMCP n'implémente que Streamable HTTP et ne touche jamais `stdin`/`stdout` (rien à bloquer côté stdio). La bibliothèque ne peut pas empêcher un serveur écrit sans elle de tourner en stdio. Le modèle de menace stdio repose sur le compte OS. Pour qui câble stdio soi-même : `dispatch` reste en échec fermé, `dispatch_unchecked` est à proscrire sur une entrée non fiable, et `dispatch_authenticated` fait confiance au contexte fourni.
+
 ## [0.12.2] - 2026-11-26
 
 Lot complet de l'audit du 2026-11-25 : tous les correctifs de sécurité/protocole/CI (**B1–B10**, **D1–D3**), toutes les améliorations d'API et d'ergonomie (**A1–A7**), et `litemcp-macros` `0.4.3`.
