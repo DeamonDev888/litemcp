@@ -20,7 +20,7 @@ Une **bibliothèque**, pas un serveur à lancer : vous ajoutez la dépendance à
 
 1. **Streamable HTTP uniquement** : un `POST /mcp` auto-suffisant par message, aucun flux permanent, aucune session, pas d'`initialize` obligatoire — la spec `2026-07-28`.
 2. **Zéro runtime async** : `std::net::TcpListener`, un thread par connexion ; aucun adaptateur tokio.
-3. **Trois dépendances directes** : `serde`, `serde_json`, `getrandom` (CSPRNG du système d'exploitation pour toutes les clés et tous les nonces) ; schémas et validation faits maison (module `zod`), macros `#[tool]` dans une crate locale sans dépendance.
+3. **Trois dépendances directes pour le cœur** : `serde`, `serde_json`, `getrandom` (CSPRNG du système d'exploitation pour toutes les clés et tous les nonces) ; schémas et validation faits maison (module `zod`), macros `#[tool]` dans une crate locale sans dépendance (`litemcp-macros`, incluse par défaut).
 4. **Mesuré et daté** : chaque chiffre est publié avec sa date, sa méthode et ses limites.
 
 Pour qui : une CLI qui expose deux outils sans framework web ; un test qui a besoin d'un vrai serveur sur un port ; un binaire embarqué (edge, IoT) ; un agent qui lance cinquante serveurs MCP.
@@ -164,7 +164,7 @@ Un client épingle l'identité du serveur avec `auth::PinnedServer::new("sha256:
 
 Réponses : `401` + `WWW-Authenticate: Signature realm="litemcp", tag="litemcp-auth-v1"` et corps **constant** (le motif précis ne sort que par `on_auth_decision`) ; `403` + `-32023` (`data.reason` : `right_missing`, `approval_denied`, `approval_pending`) pour un droit manquant ou une confirmation refusée. `GET /health` reste **ouvert et inchangé**, et `GET /.well-known/oauth-protected-resource` ne répond (document RFC 9728 minimal) que si l'autorisation est active.
 
-Pour une application qui possède **son propre** socket (MCP Control, passerelle maison), un seul point d'entrée : `ServerCore::dispatch_verified(&VerifiedRequest)` rend `AuthResponse { status, headers, body }` et vérifie **toujours** quand l'autorisation est active (`Gateway::dispatch_verified` pour un catalogue dynamique).
+Pour une application qui possède **son propre** socket (MCP Control, passerelle maison), un seul point d'entrée : `ServerCore::dispatch_verified(&VerifiedRequest)` rend `AuthResponse { status, headers, body }` et vérifie **toujours** quand l'autorisation est active (`Gateway::dispatch_verified` pour un catalogue dynamique, ou `Gateway::bind(addr)` pour le servir directement sur le transport HTTP intégré).
 
 > **Ce que la lib ne fait pas** : stockage des clés (le `KeyStore` et les fichiers sont à l'application), appairage et enrôlement (aucun TOFU, aucun QR, aucune découverte), écran de confirmation (le trait décide, l'UI est à vous), émission ou validation de jetons OAuth (le profil expose `Signature`, pas `Bearer` : un client MCP à jeton ne peut pas s'y connecter), rotation/révocation automatiques (une révocation prend effet à la requête suivante), journal d'audit (seul le hook existe), persistance du cache de nonces, terminaison TLS derrière un proxy, mTLS, et **aucun client HTTP** : `Signer` signe pour le client que vous avez déjà.
 
@@ -200,9 +200,9 @@ fn main() -> std::io::Result<()> {
 
 ### Ressources et prompts
 
-Mêmes registres, mêmes indices de cache (`ttlMs` 60 000, `cacheScope` `private`) : `.resource(uri, nom, description, f)`, `.resource_data(…)` (texte ou `blob` base64), `.resource_template(…)` (RFC 6570), `.completions(f)` pour `completion/complete`, `.prompt(nom, description, f)` et `.prompt_typed(…)`. `resources/read` prend `{"uri": …}`, `prompts/get` `{"name": …, "arguments": {…}}`.
+Mêmes registres, mêmes indices de cache (`ttlMs` 60 000, `cacheScope` `private`) : `.resource(uri, nom, description, f)`, `.resource_data(…)` (texte ou `blob` base64), `.resource_template(…)` (RFC 6570), `.resource_template_handler(…)` (routage dynamique `{var}`), `.resource_mime_type(…)`, `.resource_template_title(…)`, `.completions(f)` pour `completion/complete`, `.prompt(nom, description, f)`, `.prompt_typed(…)` et `.prompt_parse(…)`. `resources/read` prend `{"uri": …}`, `prompts/get` `{"name": …, "arguments": {…}}`.
 
-La lecture reste un **match exact** sur les URIs enregistrées (pas de substitution de gabarit côté noyau). Contenus riches — image, audio, `resource_link`, ressource embarquée — via `.tool_result` et `PromptMessage::user_content` : [`docs/CONCEPTS.md`](https://github.com/DeamonDev888/litemcp/blob/main/docs/CONCEPTS.md).
+Sur `resources/read`, les URIs statiques exactes priment toujours, suivies des gabarits dynamiques enregistrés via `.resource_template_handler`. Contenus riches — image, audio, `resource_link`, ressource embarquée — via `.tool_result` (et ses variantes typées `.tool_result_typed`/`.tool_result_parse`) et `PromptMessage::user_content` : [`docs/CONCEPTS.md`](https://github.com/DeamonDev888/litemcp/blob/main/docs/CONCEPTS.md).
 
 ### Transport
 
@@ -226,7 +226,7 @@ Features additives : `macros` (défaut), `schemars`, `auth-sign`, `tls`. Le noya
 
 *Deltas comptés le 2026-11-13 (`cargo tree -e normal --prefix none`, dédoublonné, crate du consommateur exclue), Windows 11, rustc 1.99.1 ; `auth-sign`/`tls` remesurés le 2026-11-15 (release `strip` + `lto = "fat"`). Les totaux absolus ne sont plus cités : l'entrée de `getrandom` dans le noyau (2026-11-20) décale le décompte et la campagne n'a pas été rejouée ; les deltas, eux, ne changent pas.*
 
-Ce que le slogan « trois dépendances » ne dit pas : les dépendances **directes** sont `serde`, `serde_json` et `getrandom` — le CSPRNG du système d'exploitation, non optionnel parce que le cœur en tire la clé HMAC des `requestState` même sans feature. Un build par défaut compile aussi `serde_derive`, donc `syn`, `quote`, `proc-macro2`, `unicode-ident` — ils viennent de `serde`, pas de `litemcp-macros`. Et le binaire d'un serveur à un outil pèse **≈ 1 Mio** (961 Kio mesurés, release `lto = "fat"` + `strip`), pas les 263 Kio annoncés auparavant : méthode et chiffres antérieurs dans [`docs/MESURES.md`](https://github.com/DeamonDev888/litemcp/blob/main/docs/MESURES.md#tailles-de-binaire).
+Ce que le slogan « trois dépendances » ne dit pas : les dépendances **directes du cœur** sont `serde`, `serde_json` et `getrandom` (plus `litemcp-macros` par défaut) — `getrandom` interroge le CSPRNG du système d'exploitation, non optionnel parce que le cœur en tire la clé HMAC des `requestState` même sans feature. Un build par défaut compile aussi `serde_derive`, donc `syn`, `quote`, `proc-macro2`, `unicode-ident` — ils viennent de `serde`, pas de `litemcp-macros`. Et le binaire d'un serveur à un outil pèse **≈ 1 Mio** (961 Kio mesurés, release `lto = "fat"` + `strip`), pas les 263 Kio annoncés auparavant : méthode et chiffres antérieurs dans [`docs/MESURES.md`](https://github.com/DeamonDev888/litemcp/blob/main/docs/MESURES.md#tailles-de-binaire).
 
 ## Configuration et valeurs par défaut
 
@@ -235,7 +235,7 @@ Toutes les méthodes du builder sont optionnelles et posent le défaut ci-dessou
 | Méthode / limite | Défaut | Rôle |
 |---|---|---|
 | `.route(path)` / `.bind_default()` | `/mcp` / `23080..=23099` | chemin unique validé au bind ; premier port libre sur `127.0.0.1`, repli éphémère |
-| `.allow_origins(&[…])` | vide | origines autorisées en cross-origin (préflight `204`, ACAO echoé, jamais `*`) — valide aussi la garde anti-DNS-rebinding ([Limites](#limites)) |
+| `.allow_origins(&[…])` / `.allow_preflight_header(h)` | vide | origines autorisées en cross-origin (préflight `204`, ACAO echoé, jamais `*`, `Access-Control-Allow-Headers` calculé au bind) — valide aussi la garde anti-DNS-rebinding ([Limites](#limites)) |
 | `.tool_timeout(d)` / `.no_tool_timeout()` | **30 s** / — | délai des handlers → `isError`/`-32603` data `timeout` ; le thread n'est pas tué ; `.no_tool_timeout()` revient à « illimité » (désactive le plafond de 256 threads de handlers) |
 | `.on_request(hook)` | aucun | verrou par requête **avant la lecture du corps** : `401`/`403`/`429` |
 | `.announce()` / `.anti_zombie()` | désactivées | annonce JSON dans `%TEMP%/litemcp-registry/` ; sweep du registre (retrait sur preuve d'identité seule) + drain borné |
@@ -303,7 +303,7 @@ Soit **×2,1** sur la latence moyenne et **×1,7** sur la mémoire face au meill
 - **`structuredContent` d'un `isError`** : avec un `outputSchema` publié, le champ est **omis** sur un échec (page *Tools* : tout résultat structuré doit conformer au schéma publié) — le détail de l'erreur reste dans `content` ; sans `outputSchema` publié, la forme `{"error": …}` historique est conservée.
 - **Pas de pagination** (`cursor` ignoré, pas de `nextCursor`), **pas de souscriptions** (`subscriptions/listen` absent : les clients s'appuient sur `ttlMs` = 60 s), extension **`tasks`** non implémentée.
 - **Pas de `chunked` entrant** : tout `Transfer-Encoding` est refusé (`400`) ; un proxy qui re-chunke doit dé-chunker.
-- **CI : trois systèmes, couverture inégale** (`.github/workflows/ci.yml`) : la matrice complète (défaut, toutes features, sans défaut, features isolées `macros` / `schemars` / `auth-sign` / `tls`, MSRV 1.85, rustdoc strict, simulations du pipeline de publication dans `cargo test --workspace`) tourne sous `ubuntu-latest` ; les jobs `windows-latest` et `macos-latest` lancent la suite en configuration par défaut **et** en `--all-features`, mais ni clippy, ni rustdoc, ni les features isolées — un écart propre à une plateforme sous une feature isolée n'y serait pas vu. Pour rejouer la suite localement : [`docs/TESTS.md`](https://github.com/DeamonDev888/litemcp/blob/main/docs/TESTS.md).
+- **CI : trois systèmes, couverture inégale** (`.github/workflows/ci.yml`) : la matrice complète (défaut, toutes features, sans défaut, features isolées `macros` / `schemars` / `auth-sign` / `tls`, MSRV 1.85, rustdoc strict, simulations du pipeline de publication dans `cargo test --workspace`) tourne sous `ubuntu-latest` ; les jobs `windows-latest` et `macos-latest` lancent clippy (`--all-features`) et la suite en configuration par défaut **et** en `--all-features`, mais ni rustdoc ni les features isolées — un écart propre à une plateforme sous une feature isolée n'y serait pas vu. Pour rejouer la suite localement : [`docs/TESTS.md`](https://github.com/DeamonDev888/litemcp/blob/main/docs/TESTS.md).
 
 ## Licence
 
