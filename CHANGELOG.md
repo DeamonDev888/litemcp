@@ -12,6 +12,12 @@ Format : [Keep a Changelog](https://keepachangelog.com/) — versioning : SemVer
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-06
+
+### Ajouté
+
+- **Client HTTP synchrone MCP `2026-07-28` (`litemcp::client`)** : `Client`, `ClientError` et `extract_tool_payload` (ré-exportés à la racine et dans `litemcp::prelude`), **zéro dépendance supplémentaire** (`std::net::TcpStream` + `serde_json`, `#![forbid(unsafe_code)]`). Pose les en-têtes stricts (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, `_meta`, `Authorization: Bearer` optionnel), gère `Transfer-Encoding: chunked`, expose `discover()`, `list_tools()`, `call_tool()` et propage `ToolError` (`isError: true`).
+
 ### Documentation
 
 - **SECURITE : section « stdio : hors périmètre »** : LiteMCP n'implémente que Streamable HTTP et ne touche jamais `stdin`/`stdout` (rien à bloquer côté stdio). La bibliothèque ne peut pas empêcher un serveur écrit sans elle de tourner en stdio. Le modèle de menace stdio repose sur le compte OS. Pour qui câble stdio soi-même : `dispatch` reste en échec fermé, `dispatch_unchecked` est à proscrire sur une entrée non fiable, et `dispatch_authenticated` fait confiance au contexte fourni.

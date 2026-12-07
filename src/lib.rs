@@ -220,6 +220,9 @@ pub mod auth;
 /// le handler consulte aux points sûrs de son choix
 /// ([`cancel::is_cancelled`], [`cancel::token`]).
 pub mod cancel;
+/// Client HTTP synchrone minimal pour le protocole MCP **2026-07-28**
+/// (zéro dépendance supplémentaire).
+pub mod client;
 pub mod error;
 /// Registre **dynamique** — la surface d'outils change pendant le service
 /// ([`Gateway`]) : le socle des gateways qui
@@ -256,6 +259,7 @@ pub mod tls;
 pub mod zod;
 
 pub use antizombie::{SweepReport, ZombieReport, sweep_dir, sweep_registry};
+pub use client::{Client, ClientError, extract_tool_payload};
 pub use error::{ErrorCode, ToolError};
 pub use gateway::Gateway;
 pub use http::{RequestContext, RequestRejection};
@@ -314,6 +318,7 @@ pub mod prelude {
     pub use crate::antizombie::{SweepReport, ZombieReport, sweep_dir, sweep_registry};
     pub use crate::auth;
     pub use crate::cancel;
+    pub use crate::client::{Client, ClientError, extract_tool_payload};
     pub use crate::error::{ErrorCode, ToolError};
     pub use crate::gateway::Gateway;
     pub use crate::http::{RequestContext, RequestRejection, ServerHandle};
