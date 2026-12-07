@@ -12,6 +12,12 @@ Format : [Keep a Changelog](https://keepachangelog.com/) — versioning : SemVer
 
 ## [Unreleased]
 
+## [0.12.4] - 2026-12-06
+
+### Ajouté
+
+- **Progression SSE côté client (`Client::call_tool_with_progress`)** : envoie `Accept: text/event-stream, application/json` avec un `progressToken`, relaie chaque `notifications/progress` au callback `FnMut(Value)` au fil du flux SSE, puis déplie le résultat final (`structuredContent` / `content[0].text` / `ToolError`).
+
 ## [0.12.3] - 2026-12-06
 
 ### Ajouté

@@ -24,7 +24,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::protocol::{META_CLIENT_CAPABILITIES, META_PROTOCOL_VERSION, PROTOCOL_VERSION};
+use crate::protocol::{
+    META_CLIENT_CAPABILITIES, META_PROGRESS_TOKEN, META_PROTOCOL_VERSION, NOTIFICATION_PROGRESS,
+    PROTOCOL_VERSION,
+};
 
 /// Erreurs renvoyées par [`Client`].
 #[derive(Debug)]
@@ -143,6 +146,167 @@ impl Client {
                 "arguments": arguments,
             }),
         )?;
+        let payload = extract_tool_payload(&result);
+        if result.get("isError").and_then(Value::as_bool) == Some(true) {
+            return Err(ClientError::ToolError {
+                tool: name.to_owned(),
+                payload,
+            });
+        }
+        Ok(payload)
+    }
+
+    /// Appelle `tools/call` avec un `progressToken` en demandant `text/event-stream` :
+    /// chaque `notifications/progress` reçue sur le flux SSE est transmise à `on_progress`,
+    /// puis le résultat final est déplié comme dans [`Client::call_tool`].
+    pub fn call_tool_with_progress<F>(
+        &self,
+        name: &str,
+        arguments: Value,
+        mut on_progress: F,
+    ) -> Result<Value, ClientError>
+    where
+        F: FnMut(Value),
+    {
+        let parsed = parse_http_url(&self.url)?;
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let token = format!("litemcp-prog-{id}");
+
+        let params = json!({
+            "_meta": {
+                META_PROTOCOL_VERSION: PROTOCOL_VERSION,
+                META_CLIENT_CAPABILITIES: {},
+                META_PROGRESS_TOKEN: token,
+            },
+            "name": name,
+            "arguments": arguments,
+        });
+
+        let body = serde_json::to_vec(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": params,
+        }))
+        .map_err(|e| ClientError::InvalidResponse(e.to_string()))?;
+
+        let mut req = format!(
+            "POST {} HTTP/1.1\r\n\
+             Host: {}\r\n\
+             Content-Type: application/json\r\n\
+             Accept: text/event-stream, application/json\r\n\
+             MCP-Protocol-Version: {PROTOCOL_VERSION}\r\n\
+             Mcp-Method: tools/call\r\n\
+             Mcp-Name: {name}\r\n",
+            parsed.path, parsed.host_header
+        );
+        if let Some(tok) = &self.bearer {
+            req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
+        }
+        req.push_str(&format!(
+            "Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        ));
+
+        let addr = (parsed.host.as_str(), parsed.port)
+            .to_socket_addrs()
+            .map_err(|source| ClientError::Io {
+                url: self.url.clone(),
+                source,
+            })?
+            .next()
+            .ok_or_else(|| {
+                ClientError::InvalidUrl(format!("unable to resolve host '{}'", parsed.host))
+            })?;
+
+        let mut stream =
+            TcpStream::connect_timeout(&addr, self.connect_timeout).map_err(|source| {
+                ClientError::Io {
+                    url: self.url.clone(),
+                    source,
+                }
+            })?;
+        stream
+            .set_read_timeout(Some(self.read_timeout))
+            .map_err(|source| ClientError::Io {
+                url: self.url.clone(),
+                source,
+            })?;
+        stream
+            .set_write_timeout(Some(Duration::from_secs(30)))
+            .map_err(|source| ClientError::Io {
+                url: self.url.clone(),
+                source,
+            })?;
+
+        stream
+            .write_all(req.as_bytes())
+            .and_then(|()| stream.write_all(&body))
+            .and_then(|()| stream.flush())
+            .map_err(|source| ClientError::Io {
+                url: self.url.clone(),
+                source,
+            })?;
+
+        let mut raw = Vec::new();
+        stream
+            .read_to_end(&mut raw)
+            .map_err(|source| ClientError::Io {
+                url: self.url.clone(),
+                source,
+            })?;
+
+        let (status, content_type, resp_body) = parse_http_response_with_ct(&raw)?;
+        if !(200..300).contains(&status) {
+            let text = String::from_utf8_lossy(&resp_body);
+            return Err(ClientError::HttpStatus {
+                status,
+                body: text.chars().take(300).collect(),
+            });
+        }
+
+        let final_envelope = if content_type
+            .to_ascii_lowercase()
+            .contains("text/event-stream")
+        {
+            let text = String::from_utf8_lossy(&resp_body);
+            let mut last_response: Option<Value> = None;
+            for line in text.lines() {
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let trimmed = data.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(ev) = serde_json::from_str::<Value>(trimmed) {
+                    if ev.get("method").and_then(Value::as_str) == Some(NOTIFICATION_PROGRESS) {
+                        if let Some(p) = ev.get("params") {
+                            on_progress(p.clone());
+                        }
+                    } else if ev.get("id").is_some() {
+                        last_response = Some(ev);
+                    }
+                }
+            }
+            last_response.ok_or_else(|| {
+                ClientError::InvalidResponse("SSE stream ended without JSON-RPC response".into())
+            })?
+        } else {
+            serde_json::from_slice(&resp_body)
+                .map_err(|e| ClientError::InvalidResponse(e.to_string()))?
+        };
+
+        if let Some(err) = final_envelope.get("error") {
+            let code = err.get("code").and_then(Value::as_i64).unwrap_or(-32603);
+            let message = err
+                .get("message")
+                .and_then(Value::as_str)
+                .map_or_else(|| err.to_string(), str::to_owned);
+            return Err(ClientError::JsonRpc { code, message });
+        }
+
+        let result = final_envelope.get("result").cloned().unwrap_or(Value::Null);
         let payload = extract_tool_payload(&result);
         if result.get("isError").and_then(Value::as_bool) == Some(true) {
             return Err(ClientError::ToolError {
@@ -343,6 +507,11 @@ fn parse_http_url(url: &str) -> Result<ParsedUrl, ClientError> {
 }
 
 fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>), ClientError> {
+    let (status, _ct, body) = parse_http_response_with_ct(raw)?;
+    Ok((status, body))
+}
+
+fn parse_http_response_with_ct(raw: &[u8]) -> Result<(u16, String, Vec<u8>), ClientError> {
     let header_end = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -362,12 +531,16 @@ fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>), ClientError> {
         })?;
 
     let mut is_chunked = false;
+    let mut content_type = String::new();
     for line in lines {
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("transfer-encoding")
-            && v.to_ascii_lowercase().contains("chunked")
-        {
-            is_chunked = true;
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+            {
+                is_chunked = true;
+            } else if k.trim().eq_ignore_ascii_case("content-type") {
+                content_type = v.trim().to_owned();
+            }
         }
     }
 
@@ -377,7 +550,7 @@ fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>), ClientError> {
     } else {
         body_slice.to_vec()
     };
-    Ok((status, body))
+    Ok((status, content_type, body))
 }
 
 fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>, ClientError> {
@@ -457,6 +630,34 @@ mod tests {
             ClientError::ToolError { tool, .. } => assert_eq!(tool, "fail"),
             other => panic!("expected ToolError, got {other:?}"),
         }
+
+        handle.shutdown();
+        let _ = srv.join();
+    }
+
+    #[test]
+    fn call_tool_with_progress_receives_sse_notifications() {
+        let bound = ServerBuilder::new("test-progress-srv", "1.0.0")
+            .tool("work", "Reports progress", |_args| {
+                crate::progress::report(1.0, Some(2.0), Some("step 1"));
+                crate::progress::report(2.0, Some(2.0), Some("step 2"));
+                Ok(json!({ "done": true }))
+            })
+            .bind("127.0.0.1:0")
+            .expect("bind");
+        let addr = bound.local_addr().expect("addr");
+        let handle = bound.handle();
+        let srv = std::thread::spawn(move || {
+            let _ = bound.serve();
+        });
+
+        let client = Client::new(format!("http://{addr}/mcp"));
+        let mut events = Vec::new();
+        let res = client
+            .call_tool_with_progress("work", json!({}), |ev| events.push(ev))
+            .expect("progress call ok");
+        assert_eq!(res, json!({ "done": true }));
+        assert_eq!(events.len(), 2, "expected 2 progress events: {events:?}");
 
         handle.shutdown();
         let _ = srv.join();
