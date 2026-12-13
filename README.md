@@ -39,7 +39,7 @@ litemcp = "0.12"   # macros #[tool]/#[resource]/#[prompt] incluses
 #             { version = "0.12", features = ["tls"] }       → TLS 1.3 serveur
 ```
 
-**Le jeu par défaut est complet** : transport HTTP durci, JSON-RPC, module `zod`, erreurs structurées, hooks `on_call`/`on_request`, gateway dynamique, anti-zombie, annonces. Les features sont additives ; la seule qui coûte cher est `schemars` ([chiffres](#features-cargo)).
+**Le jeu par défaut est complet** : transport HTTP durci, client HTTP synchrone (`litemcp::client`), JSON-RPC, module `zod`, erreurs structurées, hooks `on_call`/`on_request`, gateway dynamique, anti-zombie, annonces. Les features sont additives ; la seule qui coûte cher est `schemars` ([chiffres](#features-cargo)).
 
 ## Premier serveur
 
@@ -90,6 +90,20 @@ L'URL est tout ce qu'un client MCP doit connaître : `http://127.0.0.1:23080/mcp
 ```
 
 La clé et le champ `type` varient d'un client à l'autre (`servers` dans VS Code, par exemple) : LiteMCP n'impose que l'URL. Un inspecteur générique fait l'affaire : `npx @modelcontextprotocol/inspector`. Sonde de vie : `GET /health` → `200 ok`. Pour agréger plusieurs serveurs derrière une seule URL : [MCP Control](https://github.com/DeamonDev888/litemcp/blob/main/docs/INTEGRATIONS.md) (client, gateway, gestionnaire).
+
+**Client Rust intégré (`litemcp::client`)** — depuis la `0.12.3`, un client HTTP/1.1 synchrone minimal (`http://`, zéro dépendance supplémentaire, `Authorization: Bearer` optionnel) parle directement le profil strict `2026-07-28` (`discover`, `list_tools`, `call_tool`, et `call_tool_with_progress` en SSE depuis la `0.12.4`) :
+
+```rust
+use litemcp::prelude::*;
+
+# fn exemple() -> Result<(), ClientError> {
+let client = Client::new("http://127.0.0.1:23080/mcp");
+let res = client.call_tool("add", serde_json::json!({ "a": 5, "b": 7 }))?;
+// Ou avec progression SSE : client.call_tool_with_progress("add", args, |ev| { … })?;
+# let _ = res;
+# Ok(())
+# }
+```
 
 **Dépannage** — les réponses qui arrivent en premier :
 
@@ -166,7 +180,7 @@ Réponses : `401` + `WWW-Authenticate: Signature realm="litemcp", tag="litemcp-a
 
 Pour une application qui possède **son propre** socket (MCP Control, passerelle maison), un seul point d'entrée : `ServerCore::dispatch_verified(&VerifiedRequest)` rend `AuthResponse { status, headers, body }` et vérifie **toujours** quand l'autorisation est active (`Gateway::dispatch_verified` pour un catalogue dynamique, ou `Gateway::bind(addr)` pour le servir directement sur le transport HTTP intégré).
 
-> **Ce que la lib ne fait pas** : stockage des clés (le `KeyStore` et les fichiers sont à l'application), appairage et enrôlement (aucun TOFU, aucun QR, aucune découverte), écran de confirmation (le trait décide, l'UI est à vous), émission ou validation de jetons OAuth (le profil expose `Signature`, pas `Bearer` : un client MCP à jeton ne peut pas s'y connecter), rotation/révocation automatiques (une révocation prend effet à la requête suivante), journal d'audit (seul le hook existe), persistance du cache de nonces, terminaison TLS derrière un proxy, mTLS, et **aucun client HTTP** : `Signer` signe pour le client que vous avez déjà.
+> **Ce que la lib ne fait pas** : stockage des clés (le `KeyStore` et les fichiers sont à l'application), appairage et enrôlement (aucun TOFU, aucun QR, aucune découverte), écran de confirmation (le trait décide, l'UI est à vous), émission ou validation de jetons OAuth (le profil expose `Signature`, pas `Bearer` : un client MCP à jeton ne peut pas s'y connecter), rotation/révocation automatiques (une révocation prend effet à la requête suivante), journal d'audit (seul le hook existe), persistance du cache de nonces, terminaison TLS derrière un proxy, mTLS, et **aucun client HTTP signé/TLS** : `litemcp::client::Client` est un client `http://` nu (`Bearer` optionnel) — pour les requêtes signées ou TLS, `Signer` signe pour le client que vous avez déjà.
 
 ## Concepts
 
