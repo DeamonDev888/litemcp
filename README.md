@@ -176,11 +176,32 @@ assert_eq!(bound.certificate_fingerprint(), Some(empreinte));
 
 Un client épingle l'identité du serveur avec `auth::PinnedServer::new("sha256:…")` puis `verify(empreinte_observée)` : toute différence est un **refus explicite**, sans option de contournement. `cargo run --features tls,auth-sign --example auth_tls` enchaîne les trois cas sur le loopback.
 
-Réponses : `401` + `WWW-Authenticate: Signature realm="litemcp", tag="litemcp-auth-v1"` et corps **constant** (le motif précis ne sort que par `on_auth_decision`) ; `403` + `-32023` (`data.reason` : `right_missing`, `approval_denied`, `approval_pending`) pour un droit manquant ou une confirmation refusée. `GET /health` reste **ouvert et inchangé**, et `GET /.well-known/oauth-protected-resource` ne répond (document RFC 9728 minimal) que si l'autorisation est active.
+Réponses : `401` + `WWW-Authenticate` annoncé par le `Verifier` actif (`Signature realm="litemcp", tag="litemcp-auth-v1"` par défaut, `Bearer realm="litemcp"` pour `BearerVerifier`, ou les deux séparés par `, ` avec `AnyVerifier`) et corps **constant** (le motif précis ne sort que par `on_auth_decision`) ; `403` + `-32023` (`data.reason` : `right_missing`, `approval_denied`, `approval_pending`) pour un droit manquant ou une confirmation refusée. `GET /health` reste **ouvert et inchangé**, et `GET /.well-known/oauth-protected-resource` ne répond (document RFC 9728 minimal, incluant `bearer_methods_supported: ["header"]` si Bearer est actif) que si l'autorisation est active.
+
+**Jetons porteurs Bearer intégrés (`litemcp::auth::bearer`, depuis la `0.12.5`, zéro dépendance)** — pour les clients MCP qui n'émettent que `Authorization: Bearer <token>`, ou combiné avec la signature Ed25519 via `auth::AnyVerifier` :
+
+```rust
+use litemcp::auth::bearer::{BearerToken, BearerVerifier};
+use litemcp::prelude::*;
+use std::sync::Arc;
+
+let verifier = BearerVerifier::new()
+    .with_token(
+        BearerToken::new("agent-alpha", "tok_0123456789abcdef0123456789abcdef")?
+            .with_rights(["market.read", "trade"]),
+    );
+
+ServerBuilder::new("desk", "1.0.0")
+    .tool("place_order", "Place un ordre", |_| Ok(serde_json::json!({ "ok": true })))
+    .require_right("place_order", "trade")
+    .verifier(Arc::new(verifier))
+    .bind("127.0.0.1:23080")?
+    .serve()?;
+```
 
 Pour une application qui possède **son propre** socket (MCP Control, passerelle maison), un seul point d'entrée : `ServerCore::dispatch_verified(&VerifiedRequest)` rend `AuthResponse { status, headers, body }` et vérifie **toujours** quand l'autorisation est active (`Gateway::dispatch_verified` pour un catalogue dynamique, ou `Gateway::bind(addr)` pour le servir directement sur le transport HTTP intégré).
 
-> **Ce que la lib ne fait pas** : stockage des clés (le `KeyStore` et les fichiers sont à l'application), appairage et enrôlement (aucun TOFU, aucun QR, aucune découverte), écran de confirmation (le trait décide, l'UI est à vous), émission ou validation de jetons OAuth (le profil expose `Signature`, pas `Bearer` : un client MCP à jeton ne peut pas s'y connecter), rotation/révocation automatiques (une révocation prend effet à la requête suivante), journal d'audit (seul le hook existe), persistance du cache de nonces, terminaison TLS derrière un proxy, mTLS, et **aucun client HTTP signé/TLS** : `litemcp::client::Client` est un client `http://` nu (`Bearer` optionnel) — pour les requêtes signées ou TLS, `Signer` signe pour le client que vous avez déjà.
+> **Ce que la lib ne fait pas** : stockage des clés/jetons (le `KeyStore` et les fichiers sont à l'application), appairage et enrôlement (aucun TOFU, aucun QR, aucune découverte), écran de confirmation (le trait décide, l'UI est à vous), émission ou serveur d'autorisation OAuth 2.1 / OIDC (seule la vérification de jetons Bearer statiques est intégrée via `auth::bearer` ; un flux OAuth/JWT complet s'implémente via `Verifier` + `auth::bearer::extract_bearer`), rotation/révocation automatiques (une révocation prend effet à la requête suivante), journal d'audit (seul le hook existe), persistance du cache de nonces, terminaison TLS derrière un proxy, mTLS, et **aucun client HTTP signé/TLS** : `litemcp::client::Client` est un client `http://` nu (`Bearer` optionnel) — pour les requêtes signées ou TLS, `Signer` signe pour le client que vous avez déjà.
 
 ## Concepts
 
@@ -261,7 +282,7 @@ Tableau complet (`.on_call`, `.drain_timeout`, `handle.shutdown()`, `GET /health
 
 ## Sécurité
 
-**Modèle de menace assumé : une bibliothèque réseau, pas un service exposé.** Quiconque peut joindre le socket peut appeler vos outils — sauf si vous activez l'[authentification par requêtes signées](#authentification-012), ou si vous posez un **verrou de requête**, évalué avant même la lecture du corps :
+**Modèle de menace assumé : une bibliothèque réseau, pas un service exposé.** Quiconque peut joindre le socket peut appeler vos outils — sauf si vous activez l'[authentification intégrée](#authentification-012) (`SignatureVerifier` Ed25519, `BearerVerifier` temps constant ou `AnyVerifier`), ou si vous posez un **verrou de requête** personnalisé (`on_request`), évalué avant même la lecture du corps :
 
 ```rust
 use litemcp::prelude::*;

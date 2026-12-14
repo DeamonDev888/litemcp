@@ -1120,14 +1120,32 @@ pub(super) fn handle_connection(stream: Conn, env: ConnectionEnv<'_>) -> std::io
                 return Ok(());
             }
             let authority = host_header_value.as_deref().unwrap_or_default();
-            let document = serde_json::json!({
-                "resource": format!("{scheme}://{authority}{route}"),
-                "methods": ["POST"],
-                "www_authenticate": crate::auth::WWW_AUTHENTICATE,
-                "authorization_servers": [],
-                "litemcp_signature_profile": "litemcp-auth-v1",
-            });
-            let document = document.to_string();
+            let www_auth = core.www_authenticate();
+            let www_low = www_auth.to_ascii_lowercase();
+            let mut doc = serde_json::Map::new();
+            doc.insert(
+                "resource".to_string(),
+                serde_json::Value::String(format!("{scheme}://{authority}{route}")),
+            );
+            doc.insert("methods".to_string(), serde_json::json!(["POST"]));
+            doc.insert(
+                "www_authenticate".to_string(),
+                serde_json::Value::String(www_auth.to_string()),
+            );
+            doc.insert("authorization_servers".to_string(), serde_json::json!([]));
+            if www_low.contains("signature") {
+                doc.insert(
+                    "litemcp_signature_profile".to_string(),
+                    serde_json::Value::String("litemcp-auth-v1".to_string()),
+                );
+            }
+            if www_low.contains("bearer") {
+                doc.insert(
+                    "bearer_methods_supported".to_string(),
+                    serde_json::json!(["header"]),
+                );
+            }
+            let document = serde_json::Value::Object(doc).to_string();
             respond_version(
                 &mut stream,
                 &ResponseHead {
@@ -1386,7 +1404,7 @@ pub(super) fn handle_connection(stream: Conn, env: ConnectionEnv<'_>) -> std::io
                     let (method, name) = crate::server::audit_target(&body, &headers);
                     core.report_authentication_refusal(&method, name.as_deref(), error.reason());
                     let extra_headers =
-                        format!("WWW-Authenticate: {}\r\n", crate::auth::WWW_AUTHENTICATE);
+                        format!("WWW-Authenticate: {}\r\n", core.www_authenticate());
                     respond_error(
                         &mut stream,
                         "401 Unauthorized",

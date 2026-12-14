@@ -116,6 +116,9 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+/// Authentification par jeton porteur **Bearer** (RFC 6750), zéro dépendance.
+pub mod bearer;
+
 #[cfg(feature = "auth-sign")]
 pub mod sign;
 
@@ -185,9 +188,23 @@ impl AuthResponse {
     /// ([`unauthorized_body`]). Aucun motif n'y figure.
     #[must_use]
     pub fn unauthorized() -> Self {
+        Self::unauthorized_with_challenge(WWW_AUTHENTICATE)
+    }
+
+    /// `401` générique avec un défi `WWW-Authenticate` précis (ex. celui
+    /// annoncé par [`Verifier::www_authenticate`]). Les retours ligne sont
+    /// rejetés pour prévenir toute injection d'en-tête HTTP.
+    #[must_use]
+    pub fn unauthorized_with_challenge(challenge: impl Into<String>) -> Self {
+        let raw = challenge.into();
+        let safe = if raw.is_empty() || raw.bytes().any(|b| b == b'\r' || b == b'\n') {
+            WWW_AUTHENTICATE.to_string()
+        } else {
+            raw
+        };
         Self {
             status: UNAUTHORIZED_STATUS,
-            headers: vec![("WWW-Authenticate".to_string(), WWW_AUTHENTICATE.to_string())],
+            headers: vec![("WWW-Authenticate".to_string(), safe)],
             body: unauthorized_body(),
         }
     }
@@ -656,6 +673,134 @@ impl std::error::Error for AuthError {}
 pub trait Verifier: Send + Sync {
     /// Vérifie la requête et rend l'identité établie, ou un refus motivé.
     fn verify(&self, request: &VerifiedRequest<'_>) -> Result<AuthContext, AuthError>;
+
+    /// Défi HTTP `WWW-Authenticate` publié sur `401 Unauthorized` et dans le
+    /// document de métadonnées RFC 9728.
+    ///
+    /// Par défaut : [`WWW_AUTHENTICATE`] (profil de signature Ed25519
+    /// `litemcp-auth-v1`). Un vérificateur Bearer renvoie par exemple
+    /// [`bearer::WWW_AUTHENTICATE_BEARER`].
+    fn www_authenticate(&self) -> &str {
+        WWW_AUTHENTICATE
+    }
+}
+
+/// Vérificateur composite : accepte une requête dès qu'**au moins un** des
+/// vérificateurs enregistrés la valide (ex. Signature Ed25519 **ou** jeton
+/// Bearer).
+///
+/// * **Échec fermé** : une liste vide refuse toutes les requêtes
+///   (`no_verifier_configured`).
+/// * **Isolation** : chaque vérificateur est appelé via [`verify_or_refuse`]
+///   pour qu'une panique n'interrompe ni le service ni les vérificateurs
+///   suivants.
+/// * **Défi combiné** : [`Self::www_authenticate`] concatène les défis
+///   distincts séparés par `, ` (RFC 9110 §11.6.1).
+///
+/// ```
+/// use litemcp::auth::bearer::{BearerToken, BearerVerifier};
+/// use litemcp::auth::{AnyVerifier, AuthError, ProofMethod, TestVerifier, VerifiedRequest, Verifier};
+/// use std::sync::Arc;
+///
+/// let bearer = BearerVerifier::new()
+///     .with_token(BearerToken::new("bot", "tok_0123456789abcdef0123456789abcdef").unwrap());
+/// let composite = AnyVerifier::new()
+///     .with(Arc::new(TestVerifier::new(|_| Err(AuthError::new("signature_missing")))))
+///     .with(Arc::new(bearer));
+///
+/// assert!(composite.www_authenticate().contains("Signature"));
+/// assert!(composite.www_authenticate().contains("Bearer"));
+///
+/// let headers = [("Authorization", "Bearer tok_0123456789abcdef0123456789abcdef")];
+/// let req = VerifiedRequest::new("POST", "/mcp", "127.0.0.1:23080", &headers, b"{}");
+/// let ctx = composite.verify(&req).expect("validé par Bearer");
+/// assert_eq!(ctx.client(), "bot");
+/// assert!(matches!(ctx.proof(), ProofMethod::Token { .. }));
+/// ```
+pub struct AnyVerifier {
+    verifiers: Vec<Arc<dyn Verifier>>,
+    challenge: String,
+}
+
+impl Default for AnyVerifier {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AnyVerifier {
+    /// Crée un vérificateur composite vide (échec fermé).
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            verifiers: Vec::new(),
+            challenge: WWW_AUTHENTICATE.to_string(),
+        }
+    }
+
+    /// Ajoute un vérificateur à essayer, dans l'ordre d'enregistrement.
+    #[must_use]
+    pub fn with(mut self, verifier: Arc<dyn Verifier>) -> Self {
+        self.verifiers.push(verifier);
+        self.rebuild_challenge();
+        self
+    }
+
+    /// Nombre de vérificateurs enregistrés.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.verifiers.len()
+    }
+
+    /// Aucun vérificateur enregistré ?
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.verifiers.is_empty()
+    }
+
+    fn rebuild_challenge(&mut self) {
+        let mut distinct: Vec<&str> = Vec::new();
+        for v in &self.verifiers {
+            let c = v.www_authenticate().trim();
+            if !c.is_empty()
+                && !c.bytes().any(|b| b == b'\r' || b == b'\n')
+                && !distinct.contains(&c)
+            {
+                distinct.push(c);
+            }
+        }
+        self.challenge = if distinct.is_empty() {
+            WWW_AUTHENTICATE.to_string()
+        } else {
+            distinct.join(", ")
+        };
+    }
+}
+
+impl std::fmt::Debug for AnyVerifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnyVerifier")
+            .field("verifier_count", &self.verifiers.len())
+            .field("www_authenticate", &self.challenge)
+            .finish()
+    }
+}
+
+impl Verifier for AnyVerifier {
+    fn verify(&self, request: &VerifiedRequest<'_>) -> Result<AuthContext, AuthError> {
+        let mut last_err: Option<AuthError> = None;
+        for v in &self.verifiers {
+            match verify_or_refuse(v.as_ref(), request) {
+                Ok(ctx) => return Ok(ctx),
+                Err(err) => last_err = Some(err),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| AuthError::new("no_verifier_configured")))
+    }
+
+    fn www_authenticate(&self) -> &str {
+        &self.challenge
+    }
 }
 
 /// Appelle un [`Verifier`] en **contenant ses paniques** : une panique est un

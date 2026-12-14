@@ -327,7 +327,7 @@ impl ServerCore {
                 // réseau ne reçoit que le 401 constant.
                 let (method, name) = audit_target(request.body, &headers);
                 self.report_authentication_refusal(&method, name.as_deref(), error.reason());
-                return auth::AuthResponse::unauthorized();
+                return auth::AuthResponse::unauthorized_with_challenge(self.www_authenticate());
             }
         };
         match self.dispatch_authenticated(request.body, Some(&headers), &context) {
@@ -358,6 +358,17 @@ impl ServerCore {
     #[must_use]
     pub fn authorization_active(&self) -> bool {
         self.auth_gate.is_some()
+    }
+
+    /// Défi HTTP `WWW-Authenticate` annoncé par le [`auth::Verifier`] actif
+    /// (ou [`auth::WWW_AUTHENTICATE`] par défaut).
+    #[must_use]
+    pub fn www_authenticate(&self) -> &str {
+        self.auth_gate
+            .as_ref()
+            .map_or(auth::WWW_AUTHENTICATE, |gate| {
+                gate.verifier.www_authenticate()
+            })
     }
 
     /// Traite un corps JSON-RPC **sans aucun contrôle de profil ni

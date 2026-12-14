@@ -12,6 +12,17 @@ Format : [Keep a Changelog](https://keepachangelog.com/) — versioning : SemVer
 
 ## [Unreleased]
 
+## [0.12.5] - 2026-12-13
+
+### Ajouté
+
+- **Authentification par jeton porteur Bearer (`litemcp::auth::bearer`)** — **zéro dépendance supplémentaire**, disponible sans feature :
+  - `BearerToken` : validation stricte de l'identifiant client et du jeton (`MIN_TOKEN_LEN = 24`, `MAX_TOKEN_LEN = 4096`, ASCII imprimable sans espaces ni caractères de contrôle), droits et émetteur (`ProofMethod::Token`), secret masqué dans `Debug` (`[REDACTED]`), aucun accesseur vers le secret et effacement mémoire dans `Drop`.
+  - `BearerVerifier` (`impl Verifier`) : échec fermé à vide, comparaison en **temps constant** sur l'ensemble des jetons enregistrés (sans sortie anticipée), raccourcis `single(client, token)` et `from_env(client, env_var)`, `realm` personnalisable validé contre l'injection d'en-têtes.
+  - `extract_bearer(&VerifiedRequest)` : extracteur RFC 6750 réutilisable pour les vérificateurs personnalisés (refus des en-têtes `Authorization` dupliqués, schéma insensible à la casse).
+- **Vérificateur composite (`litemcp::auth::AnyVerifier`)** : combine plusieurs `Verifier` (par exemple `SignatureVerifier` Ed25519 **ou** `BearerVerifier`), isole chaque vérificateur via `verify_or_refuse` (paniques contenues), reste en échec fermé à vide, et publie les défis `WWW-Authenticate` dédoublonnés séparés par `, ` (RFC 9110 §11.6.1).
+- **Défi `WWW-Authenticate` dynamique et RFC 9728 honnête** : nouvelle méthode `Verifier::www_authenticate(&self) -> &str` (défaut `WWW_AUTHENTICATE`, 100 % rétrocompatible), `AuthResponse::unauthorized_with_challenge(...)` (protégé contre l'injection CR/LF) et `ServerCore::www_authenticate()`. Le transport HTTP et `GET /.well-known/oauth-protected-resource` reflètent exactement le vérificateur configuré (`bearer_methods_supported: ["header"]` lorsque Bearer est actif, `litemcp_signature_profile` lorsque Signature est actif, ou les deux avec `AnyVerifier`).
+
 ## [0.12.4] - 2026-12-06
 
 ### Ajouté
