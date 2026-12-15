@@ -59,7 +59,9 @@ fn token_validation_et_zero_fuite_debug() {
         "client_id_invalid"
     );
     assert_eq!(
-        BearerToken::new("a".repeat(129), TOK_A).unwrap_err().reason(),
+        BearerToken::new("a".repeat(129), TOK_A)
+            .unwrap_err()
+            .reason(),
         "client_id_invalid"
     );
     assert_eq!(
@@ -104,7 +106,10 @@ fn token_validation_et_zero_fuite_debug() {
     assert_eq!(tok.rights(), ["market.read", "trade"]);
 
     let dbg_tok = format!("{tok:?}");
-    assert!(!dbg_tok.contains(TOK_A), "Debug ne doit jamais exposer le secret");
+    assert!(
+        !dbg_tok.contains(TOK_A),
+        "Debug ne doit jamais exposer le secret"
+    );
     assert!(dbg_tok.contains("[REDACTED]"));
 
     let verifier = BearerVerifier::new().with_token(tok);
@@ -130,7 +135,10 @@ fn bearer_rfc6750_et_durcissement_entetes() {
 
     // Absent
     let req = VerifiedRequest::new("POST", "/mcp", "127.0.0.1:80", &[], b"{}");
-    assert_eq!(verifier.verify(&req).unwrap_err().reason(), "authorization_missing");
+    assert_eq!(
+        verifier.verify(&req).unwrap_err().reason(),
+        "authorization_missing"
+    );
 
     // Dupliqué (même si l'un est valide) -> refusé
     let dup = [
@@ -191,7 +199,10 @@ fn bearer_rfc6750_et_durcissement_entetes() {
     let ok_val = format!("Bearer {TOK_A}");
     let ok_hdr = [("Authorization", ok_val.as_str())];
     let req = VerifiedRequest::new("POST", "/mcp", "127.0.0.1:80", &ok_hdr, b"{}");
-    assert_eq!(empty.verify(&req).unwrap_err().reason(), "bearer_token_invalid");
+    assert_eq!(
+        empty.verify(&req).unwrap_err().reason(),
+        "bearer_token_invalid"
+    );
 }
 
 #[test]
@@ -272,7 +283,12 @@ fn dispatch_verified_et_droits_avec_bearer() {
     ];
     let req = VerifiedRequest::new("POST", "/mcp", "127.0.0.1:23080", &hdr_a, &body);
     let rep = core.dispatch_verified(&req);
-    assert_eq!(rep.status, 403, "body={}", String::from_utf8_lossy(&rep.body));
+    assert_eq!(
+        rep.status,
+        403,
+        "body={}",
+        String::from_utf8_lossy(&rep.body)
+    );
 
     // 3. Jeton avec le droit `order.place` -> 200
     let auth_b = format!("Bearer {TOK_B}");
@@ -284,7 +300,12 @@ fn dispatch_verified_et_droits_avec_bearer() {
     ];
     let req = VerifiedRequest::new("POST", "/mcp", "127.0.0.1:23080", &hdr_b, &body);
     let rep = core.dispatch_verified(&req);
-    assert_eq!(rep.status, 200, "body={}", String::from_utf8_lossy(&rep.body));
+    assert_eq!(
+        rep.status,
+        200,
+        "body={}",
+        String::from_utf8_lossy(&rep.body)
+    );
     let v: Value = serde_json::from_slice(&rep.body).expect("json");
     assert_eq!(v["result"]["structuredContent"]["ok"], json!(true));
 

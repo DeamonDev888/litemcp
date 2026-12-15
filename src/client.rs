@@ -1061,10 +1061,11 @@ mod tests {
     #[cfg(feature = "tls")]
     #[test]
     fn gateway_bind_tls_serves_dynamic_tools_over_https() {
-        let gw = crate::gateway::Gateway::shared(
-            ServerBuilder::new("gw-tls", "1.0.0")
-                .tool("ping", "Ping", |_args| Ok(json!({ "pong": true }))),
-        );
+        let gw = crate::gateway::Gateway::shared(ServerBuilder::new("gw-tls", "1.0.0").tool(
+            "ping",
+            "Ping",
+            |_args| Ok(json!({ "pong": true })),
+        ));
         let tls = crate::tls::TlsConfig::self_signed_ephemeral("localhost").expect("tls");
         let server = gw.bind_tls("127.0.0.1:0", tls).expect("bind_tls");
         let addr = server.local_addr().expect("addr");

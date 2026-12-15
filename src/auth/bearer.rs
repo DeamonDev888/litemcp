@@ -93,10 +93,7 @@ impl BearerToken {
     ///   caractère hors ASCII imprimable (`0x21..=0x7E`).
     pub fn new(client: impl Into<String>, token: impl Into<String>) -> Result<Self, AuthError> {
         let client = client.into();
-        if client.is_empty()
-            || client.len() > 128
-            || client.chars().any(|c| c.is_control())
-        {
+        if client.is_empty() || client.len() > 128 || client.chars().any(|c| c.is_control()) {
             return Err(AuthError::new("client_id_invalid"));
         }
         let token = token.into();
@@ -257,10 +254,7 @@ impl BearerVerifier {
     /// # Erreurs
     ///
     /// Voir [`BearerToken::new`].
-    pub fn single(
-        client: impl Into<String>,
-        token: impl Into<String>,
-    ) -> Result<Self, AuthError> {
+    pub fn single(client: impl Into<String>, token: impl Into<String>) -> Result<Self, AuthError> {
         Ok(Self::new().with_token(BearerToken::new(client, token)?))
     }
 

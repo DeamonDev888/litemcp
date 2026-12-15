@@ -116,7 +116,6 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-/// Authentification par jeton porteur **Bearer** (RFC 6750), zéro dépendance.
 pub mod bearer;
 
 #[cfg(feature = "auth-sign")]
