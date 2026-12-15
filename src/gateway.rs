@@ -538,6 +538,26 @@ impl Gateway {
         })
     }
 
+    /// Lie un socket **TLS 1.3** au nom du gateway (feature `tls`) — même
+    /// plomberie que [`Gateway::bind`], chiffrée avec [`crate::tls::TlsConfig`].
+    ///
+    /// Une configuration TLS invalide fait échouer le bind immédiatement
+    /// (`ErrorKind::InvalidInput`) : le gateway ne démarre jamais en clair par
+    /// accident. L'empreinte du certificat feuille est exposée sur le
+    /// [`GatewayServer`] renvoyé via [`GatewayServer::certificate_fingerprint`].
+    #[cfg(feature = "tls")]
+    pub fn bind_tls(
+        self: &Arc<Self>,
+        addr: &str,
+        tls: crate::tls::TlsConfig,
+    ) -> std::io::Result<GatewayServer> {
+        let bound = crate::http::BoundServer::bind_for_gateway_tls(addr, self.snapshot(), tls)?;
+        Ok(GatewayServer {
+            inner: bound,
+            gateway: Arc::clone(self),
+        })
+    }
+
     fn read_current(&self) -> Arc<ServerCore> {
         Arc::clone(
             &self
@@ -565,6 +585,15 @@ impl GatewayServer {
     /// Adresse locale effective — utile après un bind sur le port 0.
     pub fn local_addr(&self) -> std::io::Result<std::net::SocketAddr> {
         self.inner.local_addr()
+    }
+
+    /// Empreinte du certificat TLS servi (feuille) : `sha256:` + SHA-256 du
+    /// DER, hexadécimal minuscule — la valeur à épingler côté client
+    /// ([`crate::auth::PinnedServer`]). `None` sans TLS configuré.
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn certificate_fingerprint(&self) -> Option<crate::tls::CertificateFingerprint> {
+        self.inner.certificate_fingerprint()
     }
 
     /// Poignée d'arrêt — à prendre **avant** [`GatewayServer::serve`].

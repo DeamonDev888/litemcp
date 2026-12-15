@@ -422,9 +422,8 @@ impl BoundServer {
     /// chemin [`crate::ServerBuilder::bind`] **sans aucune option** : route
     /// `/mcp`, aucun hook de requête, aucune origine CORS autorisée, hôtes
     /// locaux par défaut (règle `host_autorise`), timeouts et plafonds par
-    /// défaut, pas d'annonce MCP Control, pas d'anti-zombie, pas de TLS —
-    /// le gateway n'expose pas de configuration de certificat ; le TLS
-    /// reste le fait d'un bind `ServerBuilder` ou d'un reverse proxy amont.
+    /// défaut, pas d'annonce MCP Control, pas d'anti-zombie, pas de TLS
+    /// (pour TLS 1.3 sur un gateway, voir [`crate::Gateway::bind_tls`]).
     ///
     /// Le noyau reçu n'est **pas** celui qui sert : c'est l'instantané
     /// initial du gateway, conservé pour l'état du `Drop` — chaque requête
@@ -464,6 +463,29 @@ impl BoundServer {
             #[cfg(feature = "tls")]
             certificate_fingerprint: None,
         })
+    }
+
+    /// Variante **TLS 1.3** de [`Self::bind_for_gateway`] — le socle de
+    /// [`crate::Gateway::bind_tls`] (feature `tls`).
+    ///
+    /// La configuration `rustls` est validée **avant** d'ouvrir le socket :
+    /// une configuration refusée fait échouer le bind, jamais un gateway
+    /// qui démarrerait en clair par accident.
+    #[cfg(feature = "tls")]
+    pub(crate) fn bind_for_gateway_tls(
+        addr: &str,
+        core: Arc<ServerCore>,
+        tls: crate::tls::TlsConfig,
+    ) -> std::io::Result<Self> {
+        let server_config = Arc::new(
+            tls.server_config()
+                .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?,
+        );
+        let fingerprint = tls.fingerprint();
+        let mut bound = Self::bind_for_gateway(addr, core)?;
+        bound.tls = Some(server_config);
+        bound.certificate_fingerprint = Some(fingerprint);
+        Ok(bound)
     }
 }
 

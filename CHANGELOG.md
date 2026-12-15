@@ -12,6 +12,17 @@ Format : [Keep a Changelog](https://keepachangelog.com/) — versioning : SemVer
 
 ## [Unreleased]
 
+## [0.12.6] - 2026-12-14
+
+### Ajouté
+
+- **HTTPS / TLS 1.3 côté client (`litemcp::client::Client`, feature `tls`)** — **zéro dépendance supplémentaire** (réutilise `rustls` + `ring` de la feature `tls`) :
+  - Prise en charge des URL `https://` (port `443` par défaut, TLS 1.3 uniquement, ALPN `http/1.1`) sur `discover`, `list_tools`, `call_tool`, `call_raw` et `call_tool_with_progress` (SSE).
+  - Vérification stricte obligatoire (échec fermé, aucun contournement) : `.pinned(PinnedServer)` (comparaison d'empreinte SHA-256 en temps constant + vérification cryptographique de la signature TLS 1.3), `.root_cert_pem(&[u8])`, `.root_cert_der(Vec<u8>)`, et `.tls_server_name(&str)` pour le SNI.
+  - Racines publiques optionnelles (features dédiées, combinables avec `.root_cert_*`) : `.with_native_roots()` (feature `tls-native-roots`, magasin système OS via `rustls-native-certs`) et `.with_webpki_roots()` (feature `tls-webpki-roots`, racines Mozilla embarquées via `webpki-roots`).
+  - Nouvelle variante `ClientError::Tls(String)` sous la feature `tls`.
+- **TLS 1.3 sur `Gateway` (`Gateway::bind_tls`, feature `tls`)** : sert le catalogue dynamique sur HTTPS/TLS 1.3 (configuration `TlsConfig` validée avant l'ouverture du socket) et expose `GatewayServer::certificate_fingerprint()`.
+
 ## [0.12.5] - 2026-12-13
 
 ### Ajouté

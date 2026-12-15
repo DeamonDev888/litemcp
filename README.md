@@ -91,7 +91,7 @@ L'URL est tout ce qu'un client MCP doit connaître : `http://127.0.0.1:23080/mcp
 
 La clé et le champ `type` varient d'un client à l'autre (`servers` dans VS Code, par exemple) : LiteMCP n'impose que l'URL. Un inspecteur générique fait l'affaire : `npx @modelcontextprotocol/inspector`. Sonde de vie : `GET /health` → `200 ok`. Pour agréger plusieurs serveurs derrière une seule URL : [MCP Control](https://github.com/DeamonDev888/litemcp/blob/main/docs/INTEGRATIONS.md) (client, gateway, gestionnaire).
 
-**Client Rust intégré (`litemcp::client`)** — depuis la `0.12.3`, un client HTTP/1.1 synchrone minimal (`http://`, zéro dépendance supplémentaire, `Authorization: Bearer` optionnel) parle directement le profil strict `2026-07-28` (`discover`, `list_tools`, `call_tool`, et `call_tool_with_progress` en SSE depuis la `0.12.4`) :
+**Client Rust intégré (`litemcp::client`)** — depuis la `0.12.3`, un client HTTP/1.1 synchrone minimal (`http://`, zéro dépendance supplémentaire, `Authorization: Bearer` optionnel ; `https://` en TLS 1.3 strict avec `.pinned(PinnedServer)`, `.root_cert_pem`/`.root_cert_der` derrière `tls`, et `.with_native_roots()` / `.with_webpki_roots()` derrière `tls-native-roots` / `tls-webpki-roots` depuis la `0.12.6`) parle directement le profil strict `2026-07-28` (`discover`, `list_tools`, `call_tool`, et `call_tool_with_progress` en SSE depuis la `0.12.4`) :
 
 ```rust
 use litemcp::prelude::*;
@@ -199,9 +199,9 @@ ServerBuilder::new("desk", "1.0.0")
     .serve()?;
 ```
 
-Pour une application qui possède **son propre** socket (MCP Control, passerelle maison), un seul point d'entrée : `ServerCore::dispatch_verified(&VerifiedRequest)` rend `AuthResponse { status, headers, body }` et vérifie **toujours** quand l'autorisation est active (`Gateway::dispatch_verified` pour un catalogue dynamique, ou `Gateway::bind(addr)` pour le servir directement sur le transport HTTP intégré).
+Pour une application qui possède **son propre** socket (MCP Control, passerelle maison), un seul point d'entrée : `ServerCore::dispatch_verified(&VerifiedRequest)` rend `AuthResponse { status, headers, body }` et vérifie **toujours** quand l'autorisation est active (`Gateway::dispatch_verified` pour un catalogue dynamique, ou `Gateway::bind(addr)` / `Gateway::bind_tls(addr, tls)` pour le servir directement sur le transport HTTP/HTTPS intégré).
 
-> **Ce que la lib ne fait pas** : stockage des clés/jetons (le `KeyStore` et les fichiers sont à l'application), appairage et enrôlement (aucun TOFU, aucun QR, aucune découverte), écran de confirmation (le trait décide, l'UI est à vous), émission ou serveur d'autorisation OAuth 2.1 / OIDC (seule la vérification de jetons Bearer statiques est intégrée via `auth::bearer` ; un flux OAuth/JWT complet s'implémente via `Verifier` + `auth::bearer::extract_bearer`), rotation/révocation automatiques (une révocation prend effet à la requête suivante), journal d'audit (seul le hook existe), persistance du cache de nonces, terminaison TLS derrière un proxy, mTLS, et **aucun client HTTP signé/TLS** : `litemcp::client::Client` est un client `http://` nu (`Bearer` optionnel) — pour les requêtes signées ou TLS, `Signer` signe pour le client que vous avez déjà.
+> **Ce que la lib ne fait pas** : stockage des clés/jetons (le `KeyStore` et les fichiers sont à l'application), appairage et enrôlement (aucun TOFU, aucun QR, aucune découverte), écran de confirmation (le trait décide, l'UI est à vous), émission ou serveur d'autorisation OAuth 2.1 / OIDC (seule la vérification de jetons Bearer statiques est intégrée via `auth::bearer` ; un flux OAuth/JWT complet s'implémente via `Verifier` + `auth::bearer::extract_bearer`), rotation/révocation automatiques (une révocation prend effet à la requête suivante), journal d'audit (seul le hook existe), persistance du cache de nonces, terminaison TLS derrière un proxy, mTLS, et **aucun client HTTP signé** : `litemcp::client::Client` gère `http://` (et `https://` en TLS 1.3 avec la feature `tls`, `Bearer` optionnel) — pour les requêtes signées RFC 9421, `Signer` signe pour le client que vous avez déjà.
 
 ## Concepts
 

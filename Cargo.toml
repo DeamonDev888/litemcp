@@ -3,7 +3,7 @@ members = [".", "litemcp-macros", "release-tool"]
 
 [package]
 name = "litemcp"
-version = "0.12.5"
+version = "0.12.6"
 edition = "2024"
 rust-version = "1.85"
 description = "LiteMCP — la lib MCP la plus légère en mémoire et la plus rapide : votre serveur MCP en quelques lignes. Streamable HTTP stateless (POST/SSE sur un socket bindé), zéro runtime async, un cœur qui ne dépend que de serde, serde_json et getrandom."
@@ -40,6 +40,10 @@ auth-sign = ["dep:ed25519-dalek"]
 # `rcgen` est en `default-features = false` (backend `ring`, licence MIT OR
 # Apache-2.0) : il n'introduit ni `aws-lc`, ni cmake, ni NASM.
 tls = ["dep:rustls", "dep:rcgen"]
+# Racines système (magasin de certificats OS) pour `Client::with_native_roots`.
+tls-native-roots = ["tls", "dep:rustls-native-certs"]
+# Racines publiques Mozilla embarquées pour `Client::with_webpki_roots`.
+tls-webpki-roots = ["tls", "dep:webpki-roots"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -67,6 +71,10 @@ rustls = { version = "=0.23.46", default-features = false, features = ["ring", "
 # Certificat auto-signé éphémère (en mémoire, jamais sur disque) : backend
 # `ring`, aucune autre feature (`ring` implique `crypto`).
 rcgen = { version = "=0.14.7", default-features = false, features = ["ring"], optional = true }
+# Racines système OS (optionnel, derrière `tls-native-roots`).
+rustls-native-certs = { version = "0.8", optional = true }
+# Racines publiques Mozilla (optionnel, derrière `tls-webpki-roots`).
+webpki-roots = { version = "1", optional = true }
 
 [dev-dependencies]
 # Fuzz du transport HTTP (tests/fuzz_http.rs) — dev uniquement, le cœur du

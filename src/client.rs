@@ -1,11 +1,18 @@
-//! Client HTTP synchrone minimal pour le protocole MCP **2026-07-28** (stateless,
-//! sans handshake, **zéro dépendance supplémentaire**).
+//! Client HTTP/HTTPS synchrone minimal pour le protocole MCP **2026-07-28**
+//! (stateless, sans handshake, **zéro dépendance supplémentaire** en HTTP ;
+//! **TLS 1.3 strict** derrière la feature `tls`).
 //!
 //! Conçu pour tous les consommateurs Rust de `litemcp` (orchestrateurs, routeurs
 //! Discord, contrôleurs, tests d'intégration) : pose automatiquement les en-têtes
 //! stricts (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`), le bloc `_meta`,
 //! l'en-tête `Authorization: Bearer …` optionnel, et déplie `structuredContent`
 //! (ou le premier bloc texte JSON).
+//!
+//! En HTTPS (feature `tls`), la vérification du serveur est **toujours**
+//! exigée (aucune option « ignorer le certificat ») : fournissez soit
+//! [`Client::pinned`] ([`crate::auth::PinnedServer`]), soit une autorité /
+//! un certificat racine via [`Client::root_cert_pem`] ou
+//! [`Client::root_cert_der`].
 //!
 //! ```no_run
 //! use litemcp::client::Client;
@@ -32,8 +39,11 @@ use crate::protocol::{
 /// Erreurs renvoyées par [`Client`].
 #[derive(Debug)]
 pub enum ClientError {
-    /// URL invalide ou schéma non supporté (seul `http://` est géré par le client nu).
+    /// URL invalide ou schéma non supporté (`http://`, ou `https://` avec la feature `tls`).
     InvalidUrl(String),
+    /// Erreur de configuration ou de vérification TLS 1.3 (feature `tls`).
+    #[cfg(feature = "tls")]
+    Tls(String),
     /// Erreur réseau / socket / timeout.
     Io { url: String, source: std::io::Error },
     /// Réponse HTTP non-2xx.
@@ -50,6 +60,8 @@ impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidUrl(msg) => write!(f, "litemcp client: invalid URL: {msg}"),
+            #[cfg(feature = "tls")]
+            Self::Tls(msg) => write!(f, "litemcp client: TLS error: {msg}"),
             Self::Io { url, source } => write!(f, "litemcp client: I/O error ({url}): {source}"),
             Self::HttpStatus { status, body } => {
                 write!(f, "litemcp client: HTTP {status}: {body}")
@@ -74,17 +86,29 @@ impl std::error::Error for ClientError {
     }
 }
 
-/// Client HTTP/1.1 synchrone parlant MCP `2026-07-28` en profil strict.
+/// Client HTTP/1.1 (et HTTPS/TLS 1.3 avec la feature `tls`) synchrone parlant
+/// MCP `2026-07-28` en profil strict.
 pub struct Client {
     url: String,
     bearer: Option<String>,
     connect_timeout: Duration,
     read_timeout: Duration,
     next_id: AtomicU64,
+    #[cfg(feature = "tls")]
+    pinned: Option<crate::auth::PinnedServer>,
+    #[cfg(feature = "tls")]
+    root_certs: Vec<rustls::pki_types::CertificateDer<'static>>,
+    #[cfg(feature = "tls-native-roots")]
+    use_native_roots: bool,
+    #[cfg(feature = "tls-webpki-roots")]
+    use_webpki_roots: bool,
+    #[cfg(feature = "tls")]
+    tls_server_name: Option<String>,
 }
 
 impl Client {
-    /// Crée un client ciblant `url` (ex. `"http://127.0.0.1:23081/mcp"`).
+    /// Crée un client ciblant `url` (ex. `"http://127.0.0.1:23081/mcp"` ou,
+    /// avec la feature `tls`, `"https://127.0.0.1:23081/mcp"`).
     #[must_use]
     pub fn new(url: impl Into<String>) -> Self {
         Self {
@@ -93,6 +117,16 @@ impl Client {
             connect_timeout: Duration::from_secs(5),
             read_timeout: Duration::from_secs(60),
             next_id: AtomicU64::new(1),
+            #[cfg(feature = "tls")]
+            pinned: None,
+            #[cfg(feature = "tls")]
+            root_certs: Vec::new(),
+            #[cfg(feature = "tls-native-roots")]
+            use_native_roots: false,
+            #[cfg(feature = "tls-webpki-roots")]
+            use_webpki_roots: false,
+            #[cfg(feature = "tls")]
+            tls_server_name: None,
         }
     }
 
@@ -116,6 +150,94 @@ impl Client {
     #[must_use]
     pub fn read_timeout(mut self, timeout: Duration) -> Self {
         self.read_timeout = timeout;
+        self
+    }
+
+    /// Épingle l'empreinte SHA-256 du certificat feuille du serveur
+    /// ([`crate::auth::PinnedServer`]) — feature `tls`.
+    ///
+    /// Vérifie l'empreinte en temps constant **et** la signature du handshake
+    /// TLS 1.3 : idéal pour un certificat auto-signé ou éphémère
+    /// (`TlsConfig::self_signed_ephemeral`), sans autorité de certification.
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn pinned(mut self, pin: crate::auth::PinnedServer) -> Self {
+        self.pinned = Some(pin);
+        self
+    }
+
+    /// Ajoute un ou plusieurs certificats racines/autorités au format **PEM**
+    /// pour la vérification WebPKI en TLS 1.3 — feature `tls`.
+    ///
+    /// # Erreurs
+    ///
+    /// [`ClientError::Tls`] si le PEM est invalide ou ne contient aucun
+    /// certificat.
+    #[cfg(feature = "tls")]
+    pub fn root_cert_pem(mut self, pem: &[u8]) -> Result<Self, ClientError> {
+        use rustls::pki_types::{CertificateDer, pem::PemObject};
+
+        let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(pem)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| ClientError::Tls("invalid PEM certificate".into()))?;
+        if certs.is_empty() {
+            return Err(ClientError::Tls("no certificate found in PEM".into()));
+        }
+        self.root_certs.extend(certs);
+        Ok(self)
+    }
+
+    /// Ajoute un certificat racine/autorité (ou certificat feuille auto-signé)
+    /// au format **DER** pour la vérification WebPKI en TLS 1.3 — feature `tls`.
+    ///
+    /// # Erreurs
+    ///
+    /// [`ClientError::Tls`] si le DER est vide.
+    #[cfg(feature = "tls")]
+    pub fn root_cert_der(mut self, der: Vec<u8>) -> Result<Self, ClientError> {
+        if der.is_empty() {
+            return Err(ClientError::Tls("empty DER certificate".into()));
+        }
+        self.root_certs
+            .push(rustls::pki_types::CertificateDer::from(der));
+        Ok(self)
+    }
+
+    /// Active le magasin de certificats racines du système d'exploitation
+    /// (Windows, macOS, Linux) pour la vérification WebPKI en TLS 1.3 —
+    /// feature `tls-native-roots`.
+    ///
+    /// Combinable avec [`Self::root_cert_pem`] / [`Self::root_cert_der`].
+    #[cfg(feature = "tls-native-roots")]
+    #[must_use]
+    pub fn with_native_roots(mut self) -> Self {
+        self.use_native_roots = true;
+        self
+    }
+
+    /// Active le jeu de certificats racines publiques Mozilla embarqué
+    /// (`webpki-roots`) pour la vérification WebPKI en TLS 1.3 —
+    /// feature `tls-webpki-roots`.
+    ///
+    /// Indépendant du magasin de l'OS (utile en conteneur minimal / `scratch`).
+    /// Combinable avec [`Self::root_cert_pem`] / [`Self::root_cert_der`].
+    #[cfg(feature = "tls-webpki-roots")]
+    #[must_use]
+    pub fn with_webpki_roots(mut self) -> Self {
+        self.use_webpki_roots = true;
+        self
+    }
+
+    /// Remplace le nom SNI / attendu dans le certificat (par défaut l'hôte de
+    /// l'URL) — utile pour joindre `https://127.0.0.1:…` avec un certificat
+    /// émis pour `"localhost"` vérifié par [`Self::root_cert_pem`] ou
+    /// [`Self::root_cert_der`].
+    #[cfg(feature = "tls")]
+    #[must_use]
+    pub fn tls_server_name(mut self, server_name: impl Into<String>) -> Self {
+        let name = server_name.into();
+        let trimmed = name.trim();
+        self.tls_server_name = (!trimmed.is_empty()).then(|| trimmed.to_owned());
         self
     }
 
@@ -208,53 +330,7 @@ impl Client {
             body.len()
         ));
 
-        let addr = (parsed.host.as_str(), parsed.port)
-            .to_socket_addrs()
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?
-            .next()
-            .ok_or_else(|| {
-                ClientError::InvalidUrl(format!("unable to resolve host '{}'", parsed.host))
-            })?;
-
-        let mut stream =
-            TcpStream::connect_timeout(&addr, self.connect_timeout).map_err(|source| {
-                ClientError::Io {
-                    url: self.url.clone(),
-                    source,
-                }
-            })?;
-        stream
-            .set_read_timeout(Some(self.read_timeout))
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?;
-        stream
-            .set_write_timeout(Some(Duration::from_secs(30)))
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?;
-
-        stream
-            .write_all(req.as_bytes())
-            .and_then(|()| stream.write_all(&body))
-            .and_then(|()| stream.flush())
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?;
-
-        let mut raw = Vec::new();
-        stream
-            .read_to_end(&mut raw)
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?;
+        let raw = self.send_http_request(&parsed, &req, &body)?;
 
         let (status, content_type, resp_body) = parse_http_response_with_ct(&raw)?;
         if !(200..300).contains(&status) {
@@ -365,53 +441,7 @@ impl Client {
             body.len()
         ));
 
-        let addr = (parsed.host.as_str(), parsed.port)
-            .to_socket_addrs()
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?
-            .next()
-            .ok_or_else(|| {
-                ClientError::InvalidUrl(format!("unable to resolve host '{}'", parsed.host))
-            })?;
-
-        let mut stream =
-            TcpStream::connect_timeout(&addr, self.connect_timeout).map_err(|source| {
-                ClientError::Io {
-                    url: self.url.clone(),
-                    source,
-                }
-            })?;
-        stream
-            .set_read_timeout(Some(self.read_timeout))
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?;
-        stream
-            .set_write_timeout(Some(Duration::from_secs(30)))
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?;
-
-        stream
-            .write_all(req.as_bytes())
-            .and_then(|()| stream.write_all(&body))
-            .and_then(|()| stream.flush())
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?;
-
-        let mut raw = Vec::new();
-        stream
-            .read_to_end(&mut raw)
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?;
+        let raw = self.send_http_request(&parsed, &req, &body)?;
 
         let (status, resp_body) = parse_http_response(&raw)?;
         if !(200..300).contains(&status) {
@@ -435,6 +465,236 @@ impl Client {
         }
 
         Ok(envelope.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    fn send_http_request(
+        &self,
+        parsed: &ParsedUrl,
+        req: &str,
+        body: &[u8],
+    ) -> Result<Vec<u8>, ClientError> {
+        let addrs: Vec<_> = (parsed.host.as_str(), parsed.port)
+            .to_socket_addrs()
+            .map_err(|source| ClientError::Io {
+                url: self.url.clone(),
+                source,
+            })?
+            .collect();
+        if addrs.is_empty() {
+            return Err(ClientError::InvalidUrl(format!(
+                "unable to resolve host '{}'",
+                parsed.host
+            )));
+        }
+
+        let mut last_err = None;
+        let mut tcp = None;
+        for addr in addrs {
+            match TcpStream::connect_timeout(&addr, self.connect_timeout) {
+                Ok(s) => {
+                    tcp = Some(s);
+                    break;
+                }
+                Err(e) => last_err = Some(e),
+            }
+        }
+        let stream = match tcp {
+            Some(s) => s,
+            None => {
+                return Err(ClientError::Io {
+                    url: self.url.clone(),
+                    source: last_err.unwrap_or_else(|| {
+                        std::io::Error::new(std::io::ErrorKind::NotConnected, "connect failed")
+                    }),
+                });
+            }
+        };
+
+        stream
+            .set_read_timeout(Some(self.read_timeout))
+            .map_err(|source| ClientError::Io {
+                url: self.url.clone(),
+                source,
+            })?;
+        stream
+            .set_write_timeout(Some(Duration::from_secs(30)))
+            .map_err(|source| ClientError::Io {
+                url: self.url.clone(),
+                source,
+            })?;
+
+        if parsed.is_https {
+            #[cfg(feature = "tls")]
+            {
+                let mut tls_stream = self.wrap_tls(parsed, stream)?;
+                tls_stream
+                    .write_all(req.as_bytes())
+                    .and_then(|()| tls_stream.write_all(body))
+                    .and_then(|()| tls_stream.flush())
+                    .map_err(|source| ClientError::Io {
+                        url: self.url.clone(),
+                        source,
+                    })?;
+                let mut raw = Vec::new();
+                tls_stream
+                    .read_to_end(&mut raw)
+                    .map_err(|source| ClientError::Io {
+                        url: self.url.clone(),
+                        source,
+                    })?;
+                return Ok(raw);
+            }
+            #[cfg(not(feature = "tls"))]
+            {
+                return Err(ClientError::InvalidUrl(
+                    "https:// requires the 'tls' feature".into(),
+                ));
+            }
+        }
+
+        let mut stream = stream;
+        stream
+            .write_all(req.as_bytes())
+            .and_then(|()| stream.write_all(body))
+            .and_then(|()| stream.flush())
+            .map_err(|source| ClientError::Io {
+                url: self.url.clone(),
+                source,
+            })?;
+        let mut raw = Vec::new();
+        stream
+            .read_to_end(&mut raw)
+            .map_err(|source| ClientError::Io {
+                url: self.url.clone(),
+                source,
+            })?;
+        Ok(raw)
+    }
+
+    #[cfg(feature = "tls")]
+    fn wrap_tls(
+        &self,
+        parsed: &ParsedUrl,
+        stream: TcpStream,
+    ) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, ClientError> {
+        use std::sync::Arc;
+
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let builder = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| ClientError::Tls(format!("TLS 1.3 setup failed: {e}")))?;
+
+        let mut config = if let Some(pin) = &self.pinned {
+            builder
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(PinnedCertVerifier {
+                    pin: pin.clone(),
+                    provider,
+                }))
+                .with_no_client_auth()
+        } else {
+            let mut roots = rustls::RootCertStore::empty();
+            for cert in &self.root_certs {
+                roots
+                    .add(cert.clone())
+                    .map_err(|e| ClientError::Tls(format!("invalid root certificate: {e}")))?;
+            }
+            #[cfg(feature = "tls-native-roots")]
+            if self.use_native_roots {
+                let loaded = rustls_native_certs::load_native_certs();
+                let (added, _ignored) = roots.add_parsable_certificates(loaded.certs);
+                if added == 0 && !loaded.errors.is_empty() {
+                    return Err(ClientError::Tls(format!(
+                        "failed to load native root certificates: {}",
+                        loaded.errors[0]
+                    )));
+                }
+            }
+            #[cfg(feature = "tls-webpki-roots")]
+            if self.use_webpki_roots {
+                roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            }
+            if roots.is_empty() {
+                return Err(ClientError::Tls(
+                    "https:// requires .pinned(...), .root_cert_pem(...)/.root_cert_der(...), .with_native_roots(), or .with_webpki_roots()".into(),
+                ));
+            }
+            builder.with_root_certificates(roots).with_no_client_auth()
+        };
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+
+        let sni = self
+            .tls_server_name
+            .as_deref()
+            .unwrap_or(parsed.host.as_str())
+            .to_owned();
+        let server_name = rustls::pki_types::ServerName::try_from(sni)
+            .map_err(|_| ClientError::Tls("invalid TLS server name".into()))?;
+        let conn = rustls::ClientConnection::new(Arc::new(config), server_name)
+            .map_err(|e| ClientError::Tls(format!("TLS client init failed: {e}")))?;
+        Ok(rustls::StreamOwned::new(conn, stream))
+    }
+}
+
+/// Vérificateur `rustls` par épinglage d'empreinte SHA-256
+/// ([`crate::auth::PinnedServer`]) — TLS 1.3 uniquement.
+///
+/// Ne contourne jamais la cryptographie du handshake : l'empreinte du
+/// certificat feuille est comparée en temps constant **et** la signature
+/// TLS 1.3 est vérifiée avec les algorithmes `ring`.
+#[cfg(feature = "tls")]
+#[derive(Debug)]
+struct PinnedCertVerifier {
+    pin: crate::auth::PinnedServer,
+    provider: std::sync::Arc<rustls::crypto::CryptoProvider>,
+}
+
+#[cfg(feature = "tls")]
+impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let observed = crate::tls::CertificateFingerprint::of_der(end_entity.as_ref()).to_hex();
+        self.pin
+            .verify(&observed)
+            .map_err(|_| rustls::Error::General("certificate fingerprint mismatch".into()))?;
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::PeerIncompatible(
+            rustls::PeerIncompatible::Tls12NotOfferedOrEnabled,
+        ))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
 
@@ -460,6 +720,7 @@ pub fn extract_tool_payload(result: &Value) -> Value {
 }
 
 struct ParsedUrl {
+    is_https: bool,
     host: String,
     port: u16,
     host_header: String,
@@ -467,9 +728,23 @@ struct ParsedUrl {
 }
 
 fn parse_http_url(url: &str) -> Result<ParsedUrl, ClientError> {
-    let rest = url
-        .strip_prefix("http://")
-        .ok_or_else(|| ClientError::InvalidUrl(format!("expected http:// URL, got '{url}'")))?;
+    let (is_https, default_port, rest) = if let Some(rest) = url.strip_prefix("http://") {
+        (false, 80u16, rest)
+    } else if let Some(rest) = url.strip_prefix("https://") {
+        #[cfg(not(feature = "tls"))]
+        {
+            let _ = rest;
+            return Err(ClientError::InvalidUrl(
+                "https:// requires the 'tls' feature".into(),
+            ));
+        }
+        #[cfg(feature = "tls")]
+        (true, 443u16, rest)
+    } else {
+        return Err(ClientError::InvalidUrl(format!(
+            "expected http:// or https:// URL, got '{url}'"
+        )));
+    };
     let (authority, path) = match rest.find('/') {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, "/"),
@@ -487,7 +762,7 @@ fn parse_http_url(url: &str) -> Result<ParsedUrl, ClientError> {
             Some(p) => p
                 .parse::<u16>()
                 .map_err(|_| ClientError::InvalidUrl(format!("invalid port '{p}'")))?,
-            None => 80,
+            None => default_port,
         };
         (host, port)
     } else if let Some((h, p)) = authority.rsplit_once(':') {
@@ -496,9 +771,10 @@ fn parse_http_url(url: &str) -> Result<ParsedUrl, ClientError> {
             .map_err(|_| ClientError::InvalidUrl(format!("invalid port '{p}'")))?;
         (h.to_owned(), port)
     } else {
-        (authority.to_owned(), 80)
+        (authority.to_owned(), default_port)
     };
     Ok(ParsedUrl {
+        is_https,
         host,
         port,
         host_header: authority.to_owned(),
@@ -658,6 +934,243 @@ mod tests {
             .expect("progress call ok");
         assert_eq!(res, json!({ "done": true }));
         assert_eq!(events.len(), 2, "expected 2 progress events: {events:?}");
+
+        handle.shutdown();
+        let _ = srv.join();
+    }
+
+    #[cfg(not(feature = "tls"))]
+    #[test]
+    fn https_url_rejected_without_tls_feature() {
+        let client = Client::new("https://127.0.0.1:23081/mcp");
+        let err = client.discover().unwrap_err();
+        assert!(matches!(err, ClientError::InvalidUrl(_)), "got {err:?}");
+    }
+
+    #[cfg(feature = "tls")]
+    #[test]
+    fn https_requires_pin_or_root_cert() {
+        let tls = crate::tls::TlsConfig::self_signed_ephemeral("localhost").expect("tls");
+        let bound = ServerBuilder::new("tls-fail-closed", "1.0.0")
+            .tls(tls)
+            .bind("127.0.0.1:0")
+            .expect("bind");
+        let addr = bound.local_addr().expect("addr");
+        let handle = bound.handle();
+        let srv = std::thread::spawn(move || {
+            let _ = bound.serve();
+        });
+
+        let client = Client::new(format!("https://{addr}/mcp"));
+        let err = client.discover().unwrap_err();
+        assert!(matches!(err, ClientError::Tls(_)), "got {err:?}");
+
+        handle.shutdown();
+        let _ = srv.join();
+    }
+
+    #[cfg(feature = "tls")]
+    #[test]
+    fn https_roundtrip_with_pinned_server_and_sse_progress() {
+        let tls = crate::tls::TlsConfig::self_signed_ephemeral("localhost").expect("tls");
+        let bound = ServerBuilder::new("tls-client-srv", "1.0.0")
+            .tool("echo", "Echoes input", |args| {
+                Ok(json!({ "echoed": args["msg"].as_str().unwrap_or("") }))
+            })
+            .tool("work", "Reports progress", |_args| {
+                crate::progress::report(1.0, Some(1.0), Some("done"));
+                Ok(json!({ "ok": true }))
+            })
+            .tls(tls)
+            .bind("127.0.0.1:0")
+            .expect("bind");
+        let addr = bound.local_addr().expect("addr");
+        let fp = bound
+            .certificate_fingerprint()
+            .expect("fingerprint")
+            .to_hex();
+        let handle = bound.handle();
+        let srv = std::thread::spawn(move || {
+            let _ = bound.serve();
+        });
+
+        let pin = crate::auth::PinnedServer::new(&fp).expect("pin");
+        let client = Client::new(format!("https://{addr}/mcp")).pinned(pin);
+
+        let echoed = client
+            .call_tool("echo", json!({ "msg": "salut tls" }))
+            .expect("https echo ok");
+        assert_eq!(echoed, json!({ "echoed": "salut tls" }));
+
+        let mut events = Vec::new();
+        let res = client
+            .call_tool_with_progress("work", json!({}), |ev| events.push(ev))
+            .expect("https progress ok");
+        assert_eq!(res, json!({ "ok": true }));
+        assert_eq!(events.len(), 1);
+
+        // Mauvaise empreinte → refusé au handshake TLS.
+        let other = crate::tls::TlsConfig::self_signed_ephemeral("localhost").expect("other");
+        let bad_pin =
+            crate::auth::PinnedServer::new(&other.fingerprint().to_hex()).expect("bad pin");
+        let bad_client = Client::new(format!("https://{addr}/mcp")).pinned(bad_pin);
+        assert!(bad_client.discover().is_err());
+
+        handle.shutdown();
+        let _ = srv.join();
+    }
+
+    #[cfg(feature = "tls")]
+    #[test]
+    fn https_roundtrip_with_root_cert_der_and_server_name() {
+        let tls = crate::tls::TlsConfig::self_signed_ephemeral("localhost").expect("tls");
+        let cert_der = tls.certificate_der().to_vec();
+        let bound = ServerBuilder::new("tls-root-srv", "1.0.0")
+            .tool("ping", "Ping", |_args| Ok(json!({ "pong": true })))
+            .tls(tls)
+            .bind("127.0.0.1:0")
+            .expect("bind");
+        let addr = bound.local_addr().expect("addr");
+        let handle = bound.handle();
+        let srv = std::thread::spawn(move || {
+            let _ = bound.serve();
+        });
+
+        assert!(
+            Client::new(format!("https://{addr}/mcp"))
+                .root_cert_der(Vec::new())
+                .is_err()
+        );
+        assert!(
+            Client::new(format!("https://{addr}/mcp"))
+                .root_cert_pem(b"not a pem")
+                .is_err()
+        );
+
+        let client = Client::new(format!("https://{addr}/mcp"))
+            .root_cert_der(cert_der)
+            .expect("root der")
+            .tls_server_name("localhost");
+        let pong = client.call_tool("ping", json!({})).expect("ping ok");
+        assert_eq!(pong, json!({ "pong": true }));
+
+        handle.shutdown();
+        let _ = srv.join();
+    }
+
+    #[cfg(feature = "tls")]
+    #[test]
+    fn gateway_bind_tls_serves_dynamic_tools_over_https() {
+        let gw = crate::gateway::Gateway::shared(
+            ServerBuilder::new("gw-tls", "1.0.0")
+                .tool("ping", "Ping", |_args| Ok(json!({ "pong": true }))),
+        );
+        let tls = crate::tls::TlsConfig::self_signed_ephemeral("localhost").expect("tls");
+        let server = gw.bind_tls("127.0.0.1:0", tls).expect("bind_tls");
+        let addr = server.local_addr().expect("addr");
+        let fp = server
+            .certificate_fingerprint()
+            .expect("gateway fingerprint")
+            .to_hex();
+        let handle = server.handle();
+        let srv = std::thread::spawn(move || {
+            let _ = server.serve();
+        });
+
+        let pin = crate::auth::PinnedServer::new(&fp).expect("pin");
+        let client = Client::new(format!("https://{addr}/mcp")).pinned(pin);
+
+        assert_eq!(
+            client.call_tool("ping", json!({})).expect("ping"),
+            json!({ "pong": true })
+        );
+
+        // Ajout d'un outil à chaud → immédiatement visible en HTTPS.
+        gw.edit(|b| {
+            b.tool("dynamic", "Outil ajouté à chaud", |args| {
+                Ok(json!({ "v": args["v"] }))
+            })
+        });
+        assert_eq!(
+            client
+                .call_tool("dynamic", json!({ "v": 42 }))
+                .expect("dynamic"),
+            json!({ "v": 42 })
+        );
+
+        handle.shutdown();
+        let _ = srv.join();
+    }
+
+    #[cfg(feature = "tls-webpki-roots")]
+    #[test]
+    fn with_webpki_roots_rejects_self_signed_and_combines_with_custom_root() {
+        let tls = crate::tls::TlsConfig::self_signed_ephemeral("localhost").expect("tls");
+        let cert_der = tls.certificate_der().to_vec();
+        let bound = ServerBuilder::new("tls-webpki-srv", "1.0.0")
+            .tool("ping", "Ping", |_args| Ok(json!({ "pong": true })))
+            .tls(tls)
+            .bind("127.0.0.1:0")
+            .expect("bind");
+        let addr = bound.local_addr().expect("addr");
+        let handle = bound.handle();
+        let srv = std::thread::spawn(move || {
+            let _ = bound.serve();
+        });
+
+        // Un certificat auto-signé n'est pas signé par Mozilla → refusé au handshake.
+        let untrusted = Client::new(format!("https://{addr}/mcp"))
+            .with_webpki_roots()
+            .tls_server_name("localhost");
+        let err = untrusted.discover().unwrap_err();
+        assert!(matches!(err, ClientError::Io { .. }), "got {err:?}");
+
+        // Combiné avec `.root_cert_der(...)` → accepté.
+        let trusted = Client::new(format!("https://{addr}/mcp"))
+            .with_webpki_roots()
+            .root_cert_der(cert_der)
+            .expect("root der")
+            .tls_server_name("localhost");
+        assert_eq!(
+            trusted.call_tool("ping", json!({})).expect("ping"),
+            json!({ "pong": true })
+        );
+
+        handle.shutdown();
+        let _ = srv.join();
+    }
+
+    #[cfg(feature = "tls-native-roots")]
+    #[test]
+    fn with_native_roots_rejects_self_signed_and_combines_with_custom_root() {
+        let tls = crate::tls::TlsConfig::self_signed_ephemeral("localhost").expect("tls");
+        let cert_der = tls.certificate_der().to_vec();
+        let bound = ServerBuilder::new("tls-native-srv", "1.0.0")
+            .tool("ping", "Ping", |_args| Ok(json!({ "pong": true })))
+            .tls(tls)
+            .bind("127.0.0.1:0")
+            .expect("bind");
+        let addr = bound.local_addr().expect("addr");
+        let handle = bound.handle();
+        let srv = std::thread::spawn(move || {
+            let _ = bound.serve();
+        });
+
+        let untrusted = Client::new(format!("https://{addr}/mcp"))
+            .with_native_roots()
+            .tls_server_name("localhost");
+        let err = untrusted.discover().unwrap_err();
+        assert!(matches!(err, ClientError::Io { .. }), "got {err:?}");
+
+        let trusted = Client::new(format!("https://{addr}/mcp"))
+            .with_native_roots()
+            .root_cert_der(cert_der)
+            .expect("root der")
+            .tls_server_name("localhost");
+        assert_eq!(
+            trusted.call_tool("ping", json!({})).expect("ping"),
+            json!({ "pong": true })
+        );
 
         handle.shutdown();
         let _ = srv.join();
