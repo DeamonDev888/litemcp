@@ -12,6 +12,17 @@ Format : [Keep a Changelog](https://keepachangelog.com/) — versioning : SemVer
 
 ## [Unreleased]
 
+## [0.12.7] - 2026-12-14
+
+### Corrigé
+
+- **Documentation rustdoc (`litemcp::auth::bearer`)** : suppression du commentaire externe en doublon sur `pub mod bearer;` dans `src/auth.rs` qui cassait la résolution des liens intra-doc sous `RUSTDOCFLAGS=-D warnings`.
+- **Formatage (`cargo fmt`)** : réalignement de `src/client.rs`, `src/auth/bearer.rs` et `tests/auth_bearer.rs`.
+
+### CI / Release
+
+- **Ordre du pipeline de publication (`release.yml`)** : `verify` → `github-release` → `publish` (crates.io) → `notifier`, verrouillé par `tests/release_pipeline.rs` — la publication sur crates.io n'intervient qu'après validation complète du gate et de la release GitHub.
+
 ## [0.12.6] - 2026-12-14
 
 ### Ajouté
