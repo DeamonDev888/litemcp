@@ -323,10 +323,25 @@ fn publish_job_rechecks_versions_before_publishing() {
     };
     for (name, text) in [("release.yml", &release), ("publish.yml", &publish)] {
         let job = job_block(text, "publish").expect("job publish présent");
+        let needs_line = job
+            .lines()
+            .find(|l| l.trim_start().starts_with("needs:"))
+            .unwrap_or_else(|| panic!("{name} : le job publish doit déclarer `needs:`"));
         assert!(
-            job.contains("needs: verify"),
-            "{name} : le job publish doit dépendre du gate verify"
+            needs_line.contains("verify"),
+            "{name} : le job publish doit dépendre du gate verify ({needs_line})"
         );
+        if name == "release.yml" {
+            assert!(
+                needs_line.contains("github-release"),
+                "release.yml : le job publish (crates.io) doit attendre github-release ({needs_line})"
+            );
+            assert!(
+                job.contains("needs.verify.result == 'success'")
+                    && job.contains("needs.github-release.result"),
+                "release.yml : publish doit exiger le succès de verify et tolérer github-release ignoré (dispatch manuel) sans publier sur échec"
+            );
+        }
         let check = job.find("ARGS=(check)").unwrap_or_else(|| {
             panic!(
                 "{name} : le job publish doit revalider les versions (cargo metadata) \
@@ -341,6 +356,12 @@ fn publish_job_rechecks_versions_before_publishing() {
             "{name} : la revalidation doit précéder la publication"
         );
     }
+
+    let gh_release = job_block(&release, "github-release").expect("job github-release présent");
+    assert!(
+        gh_release.contains("needs: verify"),
+        "release.yml : github-release doit dépendre du gate verify"
+    );
 
     let verify = job_block(&release, "verify").expect("job verify présent");
     assert!(
