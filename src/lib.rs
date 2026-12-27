@@ -208,31 +208,14 @@
 //! # Ok::<(), std::io::Error>(())
 //! ```
 
-/// Anti-zombie — registre sans fantômes, drain de fin de vie, bilan
-/// vérifiable (`ZombieReport`).
 pub mod antizombie;
-/// Autorisation — **qui** appelle et **ce qu'il a le droit de faire** :
-/// identité établie par le transport ([`auth::AuthContext`]), droits
-/// déclarés par l'application, confirmation externe, listes filtrées. Sans
-/// [`auth::Verifier`] configuré, le comportement du crate est inchangé.
 pub mod auth;
-/// Annulation **coopérative** — la fermeture du flux SSE lève un drapeau que
-/// le handler consulte aux points sûrs de son choix
-/// ([`cancel::is_cancelled`], [`cancel::token`]).
 pub mod cancel;
-/// Client HTTP synchrone minimal pour le protocole MCP **2026-07-28**
-/// (zéro dépendance supplémentaire).
 pub mod client;
 pub mod error;
-/// Registre **dynamique** — la surface d'outils change pendant le service
-/// ([`Gateway`]) : le socle des gateways qui
-/// reflètent des serveurs détectés.
 pub mod gateway;
 pub mod http;
 pub mod jsonrpc;
-/// Progression **request-scoped** — `notifications/progress` poussées pendant
-/// qu'un handler s'exécute, sur le flux SSE du POST (jeton fourni par le
-/// client). Voir [`progress`].
 pub mod progress;
 /// Macros `#[tool]`/`#[resource]`/`#[prompt]` (incluses par défaut) — voir
 /// [`litemcp_macros`].
@@ -241,19 +224,14 @@ pub mod macros {
     pub use litemcp_macros::{prompt, resource, tool};
 }
 pub mod protocol;
-/// Annonce des serveurs au MCP Control (intégration native) —
-/// opt-in via [`ServerBuilder::announce`].
 pub mod registry;
 /// Jetons `requestState` MRTR — état opaque **signé** (HMAC-SHA256), sans
 /// état serveur : module interne du cycle multi round-trip (voir
 /// [`crate::server::ServerBuilder::tool_mrtr`]).
 mod request_state;
-/// Adaptateur schemars (feature `schemars`) — voir [`crate::schemars`].
 #[cfg(feature = "schemars")]
 pub mod schemars;
 pub mod server;
-/// TLS 1.3 **serveur** (feature `tls`) — [`tls::TlsConfig`], empreinte du
-/// certificat pour l'épinglage ([`auth::PinnedServer`]).
 #[cfg(feature = "tls")]
 pub mod tls;
 pub mod zod;

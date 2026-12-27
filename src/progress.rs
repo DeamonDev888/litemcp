@@ -1,7 +1,7 @@
 //! Progression **request-scoped** — `notifications/progress` (spec MCP).
 //!
 //! Un handler n'écrit jamais sur le socket : il appelle
-//! [`report`](crate::progress::report), qui pousse la notification au canal du **transport de la
+//! [`report`], qui pousse la notification au canal du **transport de la
 //! requête courante** (s'il en existe un). Le canal est lié au fil du
 //! handler pour la durée du dispatch — c'est ce qui rend l'API utilisable
 //! depuis les handlers synchrones existants, sans changer leur signature
@@ -13,7 +13,7 @@
 //! `params._meta.progressToken` ; le jeton est **toujours** repris du corps
 //! de la requête par le transport, jamais choisi par le handler. Sans
 //! jeton, sans flux SSE accepté par le client, ou une fois la réponse
-//! partie, [`report`](crate::progress::report) est une **non-action** (`false`) : le handler
+//! partie, [`report`] est une **non-action** (`false`) : le handler
 //! s'exécute normalement, rien n'est écrit.
 //!
 //! ```no_run

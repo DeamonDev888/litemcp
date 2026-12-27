@@ -27,7 +27,7 @@
 //!    parsable ne peut pas être une écriture en cours (l'écriture d'annonce
 //!    est **atomique** par rename — un lecteur ne voit jamais un JSON à
 //!    moitié écrit), et un `.tmp` orphelin de plus de
-//!    [`DEBRIS_AGE`](crate::antizombie::DEBRIS_AGE) non plus. En revanche,
+//!    [`DEBRIS_AGE`] non plus. En revanche,
 //!    un fichier **illisible** (partage Windows, droits, verrou) reste une
 //!    annonce possible : erreur d'accès = doute, conservé (`skipped`),
 //!    jamais détruit.
@@ -43,7 +43,7 @@
 //! 2. **Rien ne reste accroché.** À la fin de vie du serveur lié (arrêt
 //!    gracieux **ou** simple `drop` après `bind`), les threads de connexion
 //!    sont **drainés** : attente bornée
-//!    ([`DRAIN_TIMEOUT`](crate::antizombie::DRAIN_TIMEOUT), configurable)
+//!    ([`DRAIN_TIMEOUT`], configurable)
 //!    jusqu'à zéro connexion vivante. Rust ne permet pas de tuer un thread —
 //!    au-delà de la durée, le rapport le dit (`drained: false`) au lieu de
 //!    mentir.
@@ -62,7 +62,7 @@
 //! Opt-in strict : sans `.anti_zombie()`, aucun sweep, aucun drain, aucun
 //! code de plus sur les chemins chauds — les compteurs utilisés
 //! (`live_connections` du [`BoundServer`](crate::http::BoundServer), threads
-//! de handler bornés du [`ServerCore`]) existent
+//! de handler bornés du [`ServerCore`](crate::server::ServerCore)) existent
 //! déjà ; le bilan se contente de les lire.
 //!
 //! ```no_run

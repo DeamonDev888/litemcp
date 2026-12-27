@@ -46,20 +46,20 @@
 //! * Le drapeau est **request-scoped** : lié au fil du handler pour la durée
 //!   du dispatch, il ne survit pas à la réponse. Hors flux SSE (client JSON,
 //!   dispatch embarqué), aucun jeton n'est installé :
-//!   [`is_cancelled`](crate::cancel::is_cancelled) rend toujours `false` et
+//!   [`is_cancelled`] rend toujours `false` et
 //!   rien n'est alloué.
 //! * Un handler qui répartit son travail sur ses propres fils récupère un
-//!   [`CancelToken`](crate::cancel::CancelToken) clonable via
-//!   [`token`](crate::cancel::token) et le passe à ses fils : le jeton, lui,
+//!   [`CancelToken`] clonable via
+//!   [`token`] et le passe à ses fils : le jeton, lui,
 //!   traverse les fils (l'état est partagé, `Arc`).
 //!
 //! # API
 //!
-//! * [`is_cancelled`](crate::cancel::is_cancelled) — verdict pour le fil du
+//! * [`is_cancelled`] — verdict pour le fil du
 //!   handler courant ;
-//! * [`token`](crate::cancel::token) — jeton clonable, à passer explicitement
+//! * [`token`] — jeton clonable, à passer explicitement
 //!   à un fil dérivé ;
-//! * [`CancelToken`](crate::cancel::CancelToken) — `cancel()` (réservé au
+//! * [`CancelToken`] — `cancel()` (réservé au
 //!   transport et aux tests) et `is_cancelled()`.
 
 use std::cell::RefCell;

@@ -14,6 +14,10 @@ Format : [Keep a Changelog](https://keepachangelog.com/) — versioning : SemVer
 
 ## [0.12.8] - 2026-12-26
 
+### Corrigé
+
+- **Documentation (`src/lib.rs` et modules)** : suppression des commentaires de module en doublon et des cibles de liens redondantes, qui cassaient `cargo doc` en mode strict avec une chaîne Rust récente.
+
 ### Sécurité
 
 - **Client HTTP (`litemcp::client::Client`)** : la réponse d'un serveur est désormais bornée (64 Mio par défaut, réglable avec `.max_response_bytes(n)`) au lieu d'être lue sans limite.

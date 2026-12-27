@@ -2,11 +2,11 @@
 //!
 //! Le noyau ne sait pas *comment* une identité a été prouvée : le transport
 //! (ou l'application hôte qui possède déjà son socket) établit un
-//! [`AuthContext`](crate::auth::AuthContext) puis le remet au dispatch. Le
+//! [`AuthContext`] puis le remet au dispatch. Le
 //! noyau, lui, décide des droits déclarés par l'application
 //! ([`crate::server::ServerBuilder::require_right`])
 //! et, si elle l'a demandé, interroge une
-//! [`ApprovalPolicy`](crate::auth::ApprovalPolicy) avant d'entrer dans un handler.
+//! [`ApprovalPolicy`] avant d'entrer dans un handler.
 //!
 //! Rien de tout cela n'existe sans [`crate::server::ServerBuilder::verifier`] :
 //! sans vérificateur, le comportement du crate est **strictement** celui
@@ -14,10 +14,10 @@
 //!
 //! # Le contrat, en une page
 //!
-//! * **Identité** — un [`Verifier`](crate::auth::Verifier) rend un
-//!   [`AuthContext`](crate::auth::AuthContext) (client, libellé, droits,
+//! * **Identité** — un [`Verifier`] rend un
+//!   [`AuthContext`] (client, libellé, droits,
 //!   méthode de preuve, instant de vérification) ou un
-//!   [`AuthError`](crate::auth::AuthError).
+//!   [`AuthError`].
 //!   L'identité n'est **jamais** déduite du corps JSON-RPC : elle vient du
 //!   transport, qui est la frontière de confiance.
 //! * **Droits** — un droit est une chaîne opaque (`^[a-z0-9][a-z0-9._:-]{0,63}$`,
@@ -36,14 +36,14 @@
 //!   `resources/templates/list` et `prompts/list` ne rendent que ce que
 //!   l'appelant peut utiliser. Le cache précalculé
 //!   ([`crate::server::ServerCore`]) n'est servi que sans autorisation.
-//! * **Dispatch imbriqué** — l'[`AuthContext`](crate::auth::AuthContext) est
-//!   lié au fil pour la durée du dispatch ([`current`](crate::auth::current)) :
+//! * **Dispatch imbriqué** — l'[`AuthContext`] est
+//!   lié au fil pour la durée du dispatch ([`current`]) :
 //!   un handler qui re-dispatche (par exemple via
 //!   un [`crate::Gateway`]) hérite du contexte, comme [`crate::progress`] et
 //!   [`crate::cancel`] le font pour leurs canaux. Un snapshot échangé pendant
 //!   l'appel ne vaut que pour le dispatch suivant.
 //! * **Observation** — chaque décision d'élément produit un
-//!   [`AuthDecisionEvent`](crate::auth::AuthDecisionEvent) pour le journal de
+//!   [`AuthDecisionEvent`] pour le journal de
 //!   l'application
 //!   ([`crate::server::ServerBuilder::on_auth_decision`]) : verdict et motif
 //!   **précis** côté application, motif **générique** côté réseau.
