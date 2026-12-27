@@ -12,6 +12,13 @@ Format : [Keep a Changelog](https://keepachangelog.com/) — versioning : SemVer
 
 ## [Unreleased]
 
+## [0.12.8] - 2026-12-26
+
+### Sécurité
+
+- **Client HTTP (`litemcp::client::Client`)** : la réponse d'un serveur est désormais bornée (64 Mio par défaut, réglable avec `.max_response_bytes(n)`) au lieu d'être lue sans limite.
+- **`serde_json` 1.0.157 minimum** : écarte les versions visées par des avis RustSec.
+
 ## [0.12.7] - 2026-12-14
 
 ### Corrigé

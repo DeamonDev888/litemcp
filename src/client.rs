@@ -86,6 +86,9 @@ impl std::error::Error for ClientError {
     }
 }
 
+/// Borne par défaut d'une réponse lue par [`Client`].
+const DEFAULT_MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
 /// Client HTTP/1.1 (et HTTPS/TLS 1.3 avec la feature `tls`) synchrone parlant
 /// MCP `2026-07-28` en profil strict.
 pub struct Client {
@@ -93,6 +96,7 @@ pub struct Client {
     bearer: Option<String>,
     connect_timeout: Duration,
     read_timeout: Duration,
+    max_response_bytes: usize,
     next_id: AtomicU64,
     #[cfg(feature = "tls")]
     pinned: Option<crate::auth::PinnedServer>,
@@ -116,6 +120,7 @@ impl Client {
             bearer: None,
             connect_timeout: Duration::from_secs(5),
             read_timeout: Duration::from_secs(60),
+            max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             next_id: AtomicU64::new(1),
             #[cfg(feature = "tls")]
             pinned: None,
@@ -151,6 +156,33 @@ impl Client {
     pub fn read_timeout(mut self, timeout: Duration) -> Self {
         self.read_timeout = timeout;
         self
+    }
+
+    /// Taille maximale d'une réponse (en-têtes compris), 64 Mio par défaut.
+    /// Au-delà, l'appel échoue avec [`ClientError::InvalidResponse`] : un serveur
+    /// ne peut pas épuiser la mémoire du client.
+    #[must_use]
+    pub fn max_response_bytes(mut self, max: usize) -> Self {
+        self.max_response_bytes = max;
+        self
+    }
+
+    fn read_response(&self, stream: impl Read) -> Result<Vec<u8>, ClientError> {
+        let max = self.max_response_bytes;
+        let mut raw = Vec::new();
+        stream
+            .take((max as u64).saturating_add(1))
+            .read_to_end(&mut raw)
+            .map_err(|source| ClientError::Io {
+                url: self.url.clone(),
+                source,
+            })?;
+        if raw.len() > max {
+            return Err(ClientError::InvalidResponse(format!(
+                "response larger than {max} bytes"
+            )));
+        }
+        Ok(raw)
     }
 
     /// Épingle l'empreinte SHA-256 du certificat feuille du serveur
@@ -535,14 +567,7 @@ impl Client {
                         url: self.url.clone(),
                         source,
                     })?;
-                let mut raw = Vec::new();
-                tls_stream
-                    .read_to_end(&mut raw)
-                    .map_err(|source| ClientError::Io {
-                        url: self.url.clone(),
-                        source,
-                    })?;
-                return Ok(raw);
+                return self.read_response(tls_stream);
             }
             #[cfg(not(feature = "tls"))]
             {
@@ -561,14 +586,7 @@ impl Client {
                 url: self.url.clone(),
                 source,
             })?;
-        let mut raw = Vec::new();
-        stream
-            .read_to_end(&mut raw)
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?;
-        Ok(raw)
+        self.read_response(stream)
     }
 
     #[cfg(feature = "tls")]
@@ -865,6 +883,14 @@ mod tests {
     use super::*;
     use crate::error::ToolError;
     use crate::server::ServerBuilder;
+
+    #[test]
+    fn une_reponse_trop_grande_est_refusee() {
+        let client = Client::new("http://127.0.0.1:1/mcp").max_response_bytes(8);
+        assert_eq!(client.read_response(&b"12345678"[..]).unwrap(), b"12345678");
+        let err = client.read_response(&b"123456789"[..]).unwrap_err();
+        assert!(matches!(err, ClientError::InvalidResponse(_)), "{err}");
+    }
 
     #[test]
     fn roundtrip_discover_list_call_and_error() {
