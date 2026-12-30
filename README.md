@@ -6,7 +6,7 @@
 
 Déclarez vos outils, ressources et prompts comme des fonctions ordinaires : LiteMCP les sert en Streamable HTTP (`POST /mcp`, réponse JSON ou SSE). Le cœur ne dépend que de `serde`, `serde_json` et `getrandom`.
 
-[![crates.io](https://img.shields.io/crates/v/litemcp.svg)](https://crates.io/crates/litemcp) [![CI](https://img.shields.io/github/actions/workflow/status/DeamonDev888/litemcp/ci.yml?label=CI)](https://github.com/DeamonDev888/litemcp/actions/workflows/ci.yml) [![Docs](https://img.shields.io/docsrs/litemcp)](https://docs.rs/litemcp) ![MSRV](https://img.shields.io/badge/MSRV-1.85-orange) ![Spec](https://img.shields.io/badge/MCP-2026--07--28-blue)
+[![crates.io](https://img.shields.io/crates/v/litemcp.svg)](https://crates.io/crates/litemcp) [![CI](https://img.shields.io/github/actions/workflow/status/DeamonDev888/litemcp/ci.yml?label=CI)](https://github.com/DeamonDev888/litemcp/actions/workflows/ci.yml) [![Docs](https://img.shields.io/docsrs/litemcp)](https://docs.rs/litemcp) ![MSRV](https://img.shields.io/badge/MSRV-1.88-orange) ![Spec](https://img.shields.io/badge/MCP-2026--07--28-blue)
 
 [Premier serveur](#premier-serveur) · [Client](#brancher-un-client) · [Concepts](#concepts) · [Features](#features-cargo) · [Configuration](#configuration-et-valeurs-par-défaut) · [Authentification](#authentification-012) · [Sécurité](#sécurité) · [Conformité](#conformité-mcp) · [Performances](#performances) · [Limites](#limites) · [FAQ](https://github.com/DeamonDev888/litemcp/blob/main/docs/FAQ.md) · [Tutoriel](https://deamondev888.github.io/litemcp-tuto/)
 
@@ -27,16 +27,16 @@ Pour qui : une CLI qui expose deux outils sans framework web ; un test qui a bes
 
 ## Installation
 
-MSRV **1.85** (edition 2024) : `rustup toolchain install stable` suffit sur une machine à jour.
+MSRV **1.88** (edition 2024) : `rustup toolchain install stable` suffit sur une machine à jour.
 
 ```toml
 [dependencies]
-litemcp = "0.12"   # macros #[tool]/#[resource]/#[prompt] incluses
+litemcp = "0.13"   # macros #[tool]/#[resource]/#[prompt] incluses
 
-# variantes : { version = "0.12", default-features = false }  → sans les macros
-#             { version = "0.12", features = ["schemars"] }   → adaptateur schemars
-#             { version = "0.12", features = ["auth-sign"] } → signature Ed25519 (RFC 9421)
-#             { version = "0.12", features = ["tls"] }       → TLS 1.3 serveur
+# variantes : { version = "0.13", default-features = false }  → sans les macros
+#             { version = "0.13", features = ["schemars"] }   → adaptateur schemars
+#             { version = "0.13", features = ["auth-sign"] } → signature Ed25519 (RFC 9421)
+#             { version = "0.13", features = ["tls"] }       → TLS 1.3 serveur
 ```
 
 **Le jeu par défaut est complet** : transport HTTP durci, client HTTP synchrone (`litemcp::client`), JSON-RPC, module `zod`, erreurs structurées, hooks `on_call`/`on_request`, gateway dynamique, anti-zombie, annonces. Les features sont additives ; la seule qui coûte cher est `schemars` ([chiffres](#features-cargo)).
@@ -91,7 +91,7 @@ L'URL est tout ce qu'un client MCP doit connaître : `http://127.0.0.1:23080/mcp
 
 La clé et le champ `type` varient d'un client à l'autre (`servers` dans VS Code, par exemple) : LiteMCP n'impose que l'URL. Un inspecteur générique fait l'affaire : `npx @modelcontextprotocol/inspector`. Sonde de vie : `GET /health` → `200 ok`. Pour agréger plusieurs serveurs derrière une seule URL : [MCP Control](https://github.com/DeamonDev888/litemcp/blob/main/docs/INTEGRATIONS.md) (client, gateway, gestionnaire).
 
-**Client Rust intégré (`litemcp::client`)** — depuis la `0.12.3`, un client HTTP/1.1 synchrone minimal (`http://`, zéro dépendance supplémentaire, `Authorization: Bearer` optionnel ; `https://` en TLS 1.3 strict avec `.pinned(PinnedServer)`, `.root_cert_pem`/`.root_cert_der` derrière `tls`, et `.with_native_roots()` / `.with_webpki_roots()` derrière `tls-native-roots` / `tls-webpki-roots` depuis la `0.12.6`) parle directement le profil strict `2026-07-28` (`discover`, `list_tools`, `call_tool`, et `call_tool_with_progress` en SSE depuis la `0.12.4`) :
+**Client Rust intégré (`litemcp::client`)** — depuis la `0.12.3`, un client HTTP/1.1 synchrone minimal (`http://`, zéro dépendance supplémentaire, `Authorization: Bearer` optionnel ; `https://` en TLS 1.3 strict avec `.pinned(PinnedServer)`, `.root_cert_pem`/`.root_cert_der` derrière `tls`, et `.with_native_roots()` / `.with_webpki_roots()` derrière `tls-native-roots` / `tls-webpki-roots` depuis la `0.12.6` ; en-têtes libres `.header(…)`, délai total `.total_timeout(…)`, connexion gardée `.keep_alive(true)` et serveurs à `initialize` `.legacy(true)` depuis la `0.13`) parle directement le profil strict `2026-07-28` (`discover`, `list_tools`, `call_tool`, et `call_tool_with_progress` en SSE depuis la `0.12.4`) :
 
 ```rust
 use litemcp::prelude::*;
@@ -273,7 +273,7 @@ Toutes les méthodes du builder sont optionnelles et posent le défaut ci-dessou
 | `.allow_origins(&[…])` / `.allow_preflight_header(h)` | vide | origines autorisées en cross-origin (préflight `204`, ACAO echoé, jamais `*`, `Access-Control-Allow-Headers` calculé au bind) — valide aussi la garde anti-DNS-rebinding ([Limites](#limites)) |
 | `.tool_timeout(d)` / `.no_tool_timeout()` | **30 s** / — | délai des handlers → `isError`/`-32603` data `timeout` ; le thread n'est pas tué ; `.no_tool_timeout()` revient à « illimité » (désactive le plafond de 256 threads de handlers) |
 | `.on_request(hook)` | aucun | verrou par requête **avant la lecture du corps** : `401`/`403`/`429` |
-| `.announce()` / `.anti_zombie()` | désactivées | annonce JSON dans `%TEMP%/litemcp-registry/` ; sweep du registre (retrait sur preuve d'identité seule) + drain borné |
+| `.announce()` / `.anti_zombie()` | désactivées | annonce JSON dans `%TEMP%/litemcp-registry/` ; sweep du registre (retrait sur preuve d'identité, ou après 24 h pour une annonce locale muette) + drain borné |
 | `.request_state_ttl(d)` / `.request_state_key(k)` | 10 min / aléatoire | état MRTR : TTL et clé HMAC partagée en flotte (clé vide → panique) |
 | `.max_response_bytes(n)` / `.legacy(true)` | 16 Mio / strict | plafond de réponse (`-32603`) ; mode de tolérance (appel nu, `initialize`/`ping`) |
 | Limites de transport | corps 1 Mio · 64 en-têtes · 16 Kio/ligne · 256 connexions · 256 threads | `413` · `431` · `431` · `503` · `rate_limited`/`overloaded` |
@@ -338,7 +338,7 @@ Soit **×2,1** sur la latence moyenne et **×1,7** sur la mémoire face au meill
 - **`structuredContent` d'un `isError`** : avec un `outputSchema` publié, le champ est **omis** sur un échec (page *Tools* : tout résultat structuré doit conformer au schéma publié) — le détail de l'erreur reste dans `content` ; sans `outputSchema` publié, la forme `{"error": …}` historique est conservée.
 - **Pas de pagination** (`cursor` ignoré, pas de `nextCursor`), **pas de souscriptions** (`subscriptions/listen` absent : les clients s'appuient sur `ttlMs` = 60 s), extension **`tasks`** non implémentée.
 - **Pas de `chunked` entrant** : tout `Transfer-Encoding` est refusé (`400`) ; un proxy qui re-chunke doit dé-chunker.
-- **CI : trois systèmes, couverture inégale** (`.github/workflows/ci.yml`) : la matrice complète (défaut, toutes features, sans défaut, features isolées `macros` / `schemars` / `auth-sign` / `tls`, MSRV 1.85, rustdoc strict, simulations du pipeline de publication dans `cargo test --workspace`) tourne sous `ubuntu-latest` ; les jobs `windows-latest` et `macos-latest` lancent clippy (`--all-features`) et la suite en configuration par défaut **et** en `--all-features`, mais ni rustdoc ni les features isolées — un écart propre à une plateforme sous une feature isolée n'y serait pas vu. Pour rejouer la suite localement : [`docs/TESTS.md`](https://github.com/DeamonDev888/litemcp/blob/main/docs/TESTS.md).
+- **CI : trois systèmes, couverture inégale** (`.github/workflows/ci.yml`) : la matrice complète (défaut, toutes features, sans défaut, features isolées `macros` / `schemars` / `auth-sign` / `tls`, MSRV 1.88, rustdoc strict, simulations du pipeline de publication dans `cargo test --workspace`) tourne sous `ubuntu-latest` ; les jobs `windows-latest` et `macos-latest` lancent clippy (`--all-features`) et la suite en configuration par défaut **et** en `--all-features`, mais ni rustdoc ni les features isolées — un écart propre à une plateforme sous une feature isolée n'y serait pas vu. Pour rejouer la suite localement : [`docs/TESTS.md`](https://github.com/DeamonDev888/litemcp/blob/main/docs/TESTS.md).
 
 ## Licence
 

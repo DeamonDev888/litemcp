@@ -99,11 +99,11 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, &'static str> {
         return Ok(Vec::new());
     }
     let bytes = input.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err("base64 length must be a multiple of 4");
     }
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for chunk in bytes.chunks_exact(4) {
+    for chunk in bytes.as_chunks::<4>().0 {
         let mut b = [0u8; 4];
         let mut pad_count = 0;
         for i in 0..4 {
@@ -549,33 +549,33 @@ impl ServerCore {
                     None,
                 ));
             };
-            if is_element_method(&incoming.method) {
-                if let Some(required) = self.element_rights(&incoming.method, params) {
-                    if !rights_held(context, &required) {
-                        return Some(self.auth_failure(
-                            &id,
-                            &incoming,
-                            name,
-                            started,
-                            AuthRefusal {
-                                verdict: auth::AuthVerdict::RightMissing,
-                                reason: "right_missing",
-                                wire_reason: "right_missing",
-                                retry_after: None,
-                            },
-                            Some(context.client()),
-                        ));
-                    }
-                    // Décision rendue pour un élément existant : publiée au
-                    // journal de l'application (jamais au réseau).
-                    self.emit_auth_decision(
-                        &incoming.method,
+            if is_element_method(&incoming.method)
+                && let Some(required) = self.element_rights(&incoming.method, params)
+            {
+                if !rights_held(context, &required) {
+                    return Some(self.auth_failure(
+                        &id,
+                        &incoming,
                         name,
+                        started,
+                        AuthRefusal {
+                            verdict: auth::AuthVerdict::RightMissing,
+                            reason: "right_missing",
+                            wire_reason: "right_missing",
+                            retry_after: None,
+                        },
                         Some(context.client()),
-                        auth::AuthVerdict::Allowed,
-                        None,
-                    );
+                    ));
                 }
+                // Décision rendue pour un élément existant : publiée au
+                // journal de l'application (jamais au réseau).
+                self.emit_auth_decision(
+                    &incoming.method,
+                    name,
+                    Some(context.client()),
+                    auth::AuthVerdict::Allowed,
+                    None,
+                );
             }
         }
 
@@ -627,17 +627,17 @@ impl ServerCore {
             }
         } else if let Some(ver) = headers.and_then(|h| h.protocol_version.as_deref()) {
             let ver = ver.trim();
-            if let Some(body_ver) = body_meta_version {
-                if ver != body_ver {
-                    header_mismatch = Some(ErrorObject::with_data(
-                        ErrorObject::HEADER_MISMATCH,
-                        "MCP-Protocol-Version header does not match the request body",
-                        json!({
-                            "header": ver,
-                            "body": body_ver,
-                        }),
-                    ));
-                }
+            if let Some(body_ver) = body_meta_version
+                && ver != body_ver
+            {
+                header_mismatch = Some(ErrorObject::with_data(
+                    ErrorObject::HEADER_MISMATCH,
+                    "MCP-Protocol-Version header does not match the request body",
+                    json!({
+                        "header": ver,
+                        "body": body_ver,
+                    }),
+                ));
             }
         }
 
@@ -883,37 +883,37 @@ impl ServerCore {
                         }
                     }
 
-                    if header_mismatch.is_none() {
-                        if let Some(headers) = headers {
-                            for (k, _) in &headers.params {
-                                if !tool.mcp_params.iter().any(|d| &d.header_suffix == k) {
-                                    header_mismatch = Some(ErrorObject::with_data(
-                                        ErrorObject::HEADER_MISMATCH,
-                                        format!("Unexpected Mcp-Param-{k} header"),
-                                        json!({ "header": k }),
-                                    ));
-                                    break;
-                                }
+                    if header_mismatch.is_none()
+                        && let Some(headers) = headers
+                    {
+                        for (k, _) in &headers.params {
+                            if !tool.mcp_params.iter().any(|d| &d.header_suffix == k) {
+                                header_mismatch = Some(ErrorObject::with_data(
+                                    ErrorObject::HEADER_MISMATCH,
+                                    format!("Unexpected Mcp-Param-{k} header"),
+                                    json!({ "header": k }),
+                                ));
+                                break;
                             }
                         }
                     }
-                } else if let Some(headers) = headers {
-                    if !headers.params.is_empty() {
-                        header_mismatch = Some(ErrorObject::with_data(
-                            ErrorObject::HEADER_MISMATCH,
-                            "Mcp-Param-* headers are unexpected for unknown tool",
-                            json!({}),
-                        ));
-                    }
-                }
-            } else if let Some(headers) = headers {
-                if !headers.params.is_empty() {
+                } else if let Some(headers) = headers
+                    && !headers.params.is_empty()
+                {
                     header_mismatch = Some(ErrorObject::with_data(
                         ErrorObject::HEADER_MISMATCH,
-                        "Mcp-Param-* headers are only permitted on tools/call",
-                        json!({ "method": incoming.method }),
+                        "Mcp-Param-* headers are unexpected for unknown tool",
+                        json!({}),
                     ));
                 }
+            } else if let Some(headers) = headers
+                && !headers.params.is_empty()
+            {
+                header_mismatch = Some(ErrorObject::with_data(
+                    ErrorObject::HEADER_MISMATCH,
+                    "Mcp-Param-* headers are only permitted on tools/call",
+                    json!({ "method": incoming.method }),
+                ));
             }
         }
         if let Some(error) = header_mismatch {

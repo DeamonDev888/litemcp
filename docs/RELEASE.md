@@ -9,7 +9,7 @@ Ce document décrit le pipeline de publication d'une version de LiteMCP (crates 
   - **trusted publishing (OIDC)** — si le secret est absent, le workflow échange le JWT OIDC de GitHub contre un **jeton crates.io éphémère** (`rust-lang/crates-io-auth-action`, révoqué en fin de job). À configurer une fois par crate sur crates.io (dépôt, fichier de workflow, environnement), puis `id-token: write` sur le seul job `publish` suffit ; aucun secret de longue durée à stocker ;
   - en local, `cargo login` reste la voie normale ;
 - **Droits Git/GitHub** : pousser sur `main`, créer et pousser des tags `v*` (le push d'un tag déclenche `release.yml`, seul chemin de publication sur tag — `publish.yml` reste un chemin manuel) ;
-- **Toolchain** : stable récente et MSRV 1.85 respecté (`rust-version = "1.85"`, edition 2024) ;
+- **Toolchain** : stable récente et MSRV 1.88 respecté (`rust-version = "1.88"`, edition 2024) ;
 - **CHANGELOG à jour** : la section `## [X.Y.Z] - AAAA-MM-JJ` de la version à publier doit exister dans `CHANGELOG.md` — le corps de la release GitHub en est extrait automatiquement, et la cohérence **refuse toute publication sans elle** (gate `check`, voir ci-dessous) ;
 
 ## Pourquoi `litemcp-macros` est publiée en premier
@@ -84,7 +84,7 @@ Tous les contrôles de publication vivent dans la crate membre **`release-tool`*
 
 | Workflow | Déclencheurs | Rôle |
 |---|---|---|
-| [`ci.yml`](../.github/workflows/ci.yml) — **CI** | push `main`, toute pull request | fmt, clippy strict, tests, **matrice de features** (sans features par défaut + chaque feature isolée), exemples, **simulations du pipeline de publication** (dans `cargo test --workspace`, crate `release-tool`), doc rustdoc **stricte** (`RUSTDOCFLAGS=-D warnings`), MSRV 1.85, advisories RustSec |
+| [`ci.yml`](../.github/workflows/ci.yml) — **CI** | push `main`, toute pull request | fmt, clippy strict, tests, **matrice de features** (sans features par défaut + chaque feature isolée), exemples, **simulations du pipeline de publication** (dans `cargo test --workspace`, crate `release-tool`), doc rustdoc **stricte** (`RUSTDOCFLAGS=-D warnings`), MSRV 1.88, advisories RustSec |
 | [`release.yml`](../.github/workflows/release.yml) — **Release (canonique)** | push de tag `v*`, dispatch manuel | **`verify`** (cohérence des versions PUIS simulations + fmt + clippy + tests + matrice de features + exemples + doc stricte + paquets) → **`publish`** (revalidation `check` **puis** crates.io, idempotent, macros d'abord, jeton secret ou OIDC) → **release GitHub** (SEUL job avec `contents: write` ; corps extrait du CHANGELOG) → **notification du tuto** (après la release GitHub) |
 | [`publish.yml`](../.github/workflows/publish.yml) — **Publication (break-glass)** | dispatch manuel UNIQUEMENT (input `version` obligatoire) — **aucun déclencheur tag** | même gate `verify` que le canonique, même publication idempotente, notification du tuto — pour republier/notifier sans tag (ex. raté crates.io transitoire) |
 

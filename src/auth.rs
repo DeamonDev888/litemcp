@@ -902,11 +902,11 @@ impl ApprovalRequest<'_> {
         const MAX: usize = 2048;
         match serde_json::to_string(self.arguments) {
             Ok(mut texte) => {
-                if texte.len() > MAX {
-                    if let Some((cut, _)) = texte.char_indices().nth(MAX) {
-                        texte.truncate(cut);
-                        texte.push('…');
-                    }
+                if texte.len() > MAX
+                    && let Some((cut, _)) = texte.char_indices().nth(MAX)
+                {
+                    texte.truncate(cut);
+                    texte.push('…');
                 }
                 texte
             }

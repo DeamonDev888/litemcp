@@ -902,10 +902,10 @@ impl Schema for Obj {
             return;
         };
         for field in &self.fields {
-            if field.schema.has_integers() {
-                if let Some(child) = map.get_mut(&field.name) {
-                    field.schema.normalize_integers(child);
-                }
+            if field.schema.has_integers()
+                && let Some(child) = map.get_mut(&field.name)
+            {
+                field.schema.normalize_integers(child);
             }
         }
     }
@@ -1085,10 +1085,10 @@ fn is_url(text: &str) -> bool {
     if host.is_empty() || host.starts_with('.') || host.contains("..") {
         return false;
     }
-    if let Some(p) = port {
-        if p.is_empty() || p.parse::<u16>().ok().filter(|&n| n > 0).is_none() {
-            return false;
-        }
+    if let Some(p) = port
+        && (p.is_empty() || p.parse::<u16>().ok().filter(|&n| n > 0).is_none())
+    {
+        return false;
     }
     true
 }
@@ -1194,7 +1194,7 @@ fn days_in_month(year: u32, month: u32) -> u32 {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
         2 => {
-            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+            if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) {
                 29
             } else {
                 28
@@ -1312,28 +1312,28 @@ impl Schema for Str {
         // JSON Schema compte minLength/maxLength en CARACTÈRES
         // (points de code), pas en octets — conforme au schéma publié.
         let chars = text.chars().count();
-        if let Some(min) = self.min {
-            if chars < min {
-                push_issue!(
-                    issues,
-                    "`{}`: must be at least {min} character(s)",
-                    path.as_str()
-                );
-            }
+        if let Some(min) = self.min
+            && chars < min
+        {
+            push_issue!(
+                issues,
+                "`{}`: must be at least {min} character(s)",
+                path.as_str()
+            );
         }
-        if let Some(max) = self.max {
-            if chars > max {
-                push_issue!(
-                    issues,
-                    "`{}`: must be at most {max} character(s)",
-                    path.as_str()
-                );
-            }
+        if let Some(max) = self.max
+            && chars > max
+        {
+            push_issue!(
+                issues,
+                "`{}`: must be at most {max} character(s)",
+                path.as_str()
+            );
         }
-        if let Some(format) = self.format {
-            if !format.matches(text) {
-                push_issue!(issues, "`{}`: expected {}", path.as_str(), format.label());
-            }
+        if let Some(format) = self.format
+            && !format.matches(text)
+        {
+            push_issue!(issues, "`{}`: expected {}", path.as_str(), format.label());
         }
     }
 }
@@ -1450,15 +1450,15 @@ impl Schema for Int {
             }
             return;
         };
-        if let Some(min) = self.min {
-            if n < min {
-                push_issue!(issues, "`{}`: must be ≥ {min}", path.as_str());
-            }
+        if let Some(min) = self.min
+            && n < min
+        {
+            push_issue!(issues, "`{}`: must be ≥ {min}", path.as_str());
         }
-        if let Some(max) = self.max {
-            if n > max {
-                push_issue!(issues, "`{}`: must be ≤ {max}", path.as_str());
-            }
+        if let Some(max) = self.max
+            && n > max
+        {
+            push_issue!(issues, "`{}`: must be ≤ {max}", path.as_str());
         }
     }
 
@@ -1470,12 +1470,11 @@ impl Schema for Int {
         // Appelé après une validation réussie : la valeur est soit déjà un
         // entier exact, soit un intégral dans la plage — conversion sans
         // surprise (et sans changer une valeur déjà exacte).
-        if let Some(number) = value.as_number() {
-            if number.as_i64().is_none() {
-                if let Some(n) = integral_i64(number) {
-                    *value = Value::Number(serde_json::Number::from(n));
-                }
-            }
+        if let Some(number) = value.as_number()
+            && number.as_i64().is_none()
+            && let Some(n) = integral_i64(number)
+        {
+            *value = Value::Number(serde_json::Number::from(n));
         }
     }
 }
@@ -1585,15 +1584,15 @@ impl Schema for Uint {
             }
             return;
         };
-        if let Some(min) = self.min {
-            if n < min {
-                push_issue!(issues, "`{}`: must be ≥ {min}", path.as_str());
-            }
+        if let Some(min) = self.min
+            && n < min
+        {
+            push_issue!(issues, "`{}`: must be ≥ {min}", path.as_str());
         }
-        if let Some(max) = self.max {
-            if n > max {
-                push_issue!(issues, "`{}`: must be ≤ {max}", path.as_str());
-            }
+        if let Some(max) = self.max
+            && n > max
+        {
+            push_issue!(issues, "`{}`: must be ≤ {max}", path.as_str());
         }
     }
 
@@ -1605,12 +1604,11 @@ impl Schema for Uint {
         // Appelé après une validation réussie : un intégral hors i64 mais
         // dans la plage u64 (`1e19`) est réécrit en u64 **exact** pour que
         // l'extraction `as_u64` le lise — jamais approximativement.
-        if let Some(number) = value.as_number() {
-            if number.as_u64().is_none() {
-                if let Some(n) = integral_u64(number) {
-                    *value = Value::Number(serde_json::Number::from(n));
-                }
-            }
+        if let Some(number) = value.as_number()
+            && number.as_u64().is_none()
+            && let Some(n) = integral_u64(number)
+        {
+            *value = Value::Number(serde_json::Number::from(n));
         }
     }
 }
@@ -1753,15 +1751,15 @@ impl Schema for Num {
     fn validate(&self, path: &mut Path, value: &Value, issues: &mut Issues) {
         match value.as_f64() {
             Some(n) => {
-                if let Some(min) = self.min {
-                    if n < min {
-                        push_issue!(issues, "`{}`: must be ≥ {min}", path.as_str());
-                    }
+                if let Some(min) = self.min
+                    && n < min
+                {
+                    push_issue!(issues, "`{}`: must be ≥ {min}", path.as_str());
                 }
-                if let Some(max) = self.max {
-                    if n > max {
-                        push_issue!(issues, "`{}`: must be ≤ {max}", path.as_str());
-                    }
+                if let Some(max) = self.max
+                    && n > max
+                {
+                    push_issue!(issues, "`{}`: must be ≤ {max}", path.as_str());
                 }
             }
             None => push_issue!(issues, "`{}`: expected a number", path.as_str()),
@@ -1971,12 +1969,11 @@ impl Schema for Enum {
         // mathématiquement un membre (publié en i64) — elle est réécrite
         // en **la valeur exacte du membre**, sans rejouer une conversion
         // float→int. Une valeur déjà exacte n'est pas touchée.
-        if value.as_i64().is_none() {
-            if let Some(n) = value.as_number().and_then(integral_i64) {
-                if let Some(member) = self.values.iter().find(|v| v.as_i64() == Some(n)) {
-                    *value = member.clone();
-                }
-            }
+        if value.as_i64().is_none()
+            && let Some(n) = value.as_number().and_then(integral_i64)
+            && let Some(member) = self.values.iter().find(|v| v.as_i64() == Some(n))
+        {
+            *value = member.clone();
         }
     }
 }
@@ -2178,23 +2175,23 @@ impl Schema for Arr {
             );
             return;
         }
-        if let Some(min) = self.min {
-            if items.len() < min {
-                push_issue!(
-                    issues,
-                    "`{}`: must contain at least {min} item(s)",
-                    path.as_str()
-                );
-            }
+        if let Some(min) = self.min
+            && items.len() < min
+        {
+            push_issue!(
+                issues,
+                "`{}`: must contain at least {min} item(s)",
+                path.as_str()
+            );
         }
-        if let Some(max) = self.max {
-            if items.len() > max {
-                push_issue!(
-                    issues,
-                    "`{}`: must contain at most {max} item(s)",
-                    path.as_str()
-                );
-            }
+        if let Some(max) = self.max
+            && items.len() > max
+        {
+            push_issue!(
+                issues,
+                "`{}`: must contain at most {max} item(s)",
+                path.as_str()
+            );
         }
         path.depth += 1;
         for (index, item) in items.iter().enumerate() {

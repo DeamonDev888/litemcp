@@ -3,9 +3,9 @@ members = [".", "litemcp-macros", "release-tool"]
 
 [package]
 name = "litemcp"
-version = "0.12.8"
+version = "0.13.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "LiteMCP — la lib MCP la plus légère en mémoire et la plus rapide : votre serveur MCP en quelques lignes. Streamable HTTP stateless (POST/SSE sur un socket bindé), zéro runtime async, un cœur qui ne dépend que de serde, serde_json et getrandom."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/DeamonDev888/litemcp"
@@ -58,7 +58,7 @@ serde_json = "1.0.157"
 # clés. Dépendance **non optionnelle** : le cœur (`harvest_key`) en dépend
 # même sans feature.
 getrandom = "0.4"
-litemcp-macros = { path = "litemcp-macros", version = "0.4.3", optional = true }
+litemcp-macros = { path = "litemcp-macros", version = "0.4.4", optional = true }
 schemars = { version = "1", optional = true }
 jsonschema = { version = "0.60", default-features = false, optional = true }
 # DL1 = a : la seule crate cryptographique du lot L2. Pas de `default-features`
@@ -71,7 +71,7 @@ ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["zer
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"], optional = true }
 # Certificat auto-signé éphémère (en mémoire, jamais sur disque) : backend
 # `ring`, aucune autre feature (`ring` implique `crypto`).
-rcgen = { version = "=0.14.7", default-features = false, features = ["ring"], optional = true }
+rcgen = { version = "=0.14.12", default-features = false, features = ["ring"], optional = true }
 # Racines système OS (optionnel, derrière `tls-native-roots`).
 rustls-native-certs = { version = "0.8", optional = true }
 # Racines publiques Mozilla (optionnel, derrière `tls-webpki-roots`).
@@ -88,7 +88,7 @@ rustls = { version = "=0.23.46", default-features = false, features = ["ring", "
 # Certificats de test (clé éphémère en mémoire) — même version et mêmes
 # features que la dépendance optionnelle du crate ; jamais compilé dans la
 # bibliothèque livrée.
-rcgen = { version = "=0.14.7", default-features = false, features = ["ring"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["ring"] }
 
 [profile.release]
 strip = true

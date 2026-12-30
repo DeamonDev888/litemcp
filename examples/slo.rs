@@ -79,18 +79,17 @@ fn read_one_response(stream: &mut TcpStream) -> std::io::Result<()> {
             return Err(std::io::Error::other("connexion fermée"));
         }
         received += read;
-        if expected == 0 {
-            if let Ok(text) = std::str::from_utf8(&buf[..read]) {
-                if let Some(pos) = text.find("Content-Length: ") {
-                    let rest = &text[pos + "Content-Length: ".len()..];
-                    let digits: &str = rest
-                        .split(|c: char| !c.is_ascii_digit())
-                        .next()
-                        .unwrap_or("");
-                    let head_len = text.find("\r\n\r\n").map(|p| p + 4).unwrap_or(0);
-                    expected = head_len + digits.parse::<usize>().unwrap_or(0);
-                }
-            }
+        if expected == 0
+            && let Ok(text) = std::str::from_utf8(&buf[..read])
+            && let Some(pos) = text.find("Content-Length: ")
+        {
+            let rest = &text[pos + "Content-Length: ".len()..];
+            let digits: &str = rest
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .unwrap_or("");
+            let head_len = text.find("\r\n\r\n").map(|p| p + 4).unwrap_or(0);
+            expected = head_len + digits.parse::<usize>().unwrap_or(0);
         }
         if expected > 0 && received >= expected {
             return Ok(());

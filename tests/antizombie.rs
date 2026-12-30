@@ -462,3 +462,38 @@ fn le_port_est_rebinaible_apres_la_fin_de_vie() {
         .unwrap();
     assert_eq!(second.local_addr().unwrap(), addr);
 }
+
+/// Annonce complète (adresse + identité), datée d'il y a `age`.
+fn write_aged(dir: &Path, name: &str, addr: &str, age: Duration) -> PathBuf {
+    let port: u16 = addr.rsplit(':').next().unwrap().parse().unwrap();
+    let path = dir.join(format!("{name}.json"));
+    let doc = serde_json::json!({
+        "name": name, "addr": addr, "port": port, "instance": 42, "pid": foreign_pid(),
+    });
+    fs::write(&path, doc.to_string()).unwrap();
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(SystemTime::now() - age).unwrap();
+    path
+}
+
+#[test]
+fn sweep_retire_une_annonce_de_bouclage_muette_depuis_un_jour() {
+    let dir = unique_dir("perimee");
+    let day = litemcp::antizombie::ANNOUNCEMENT_STALE_AGE;
+    // L'auditeur d'abord : il prendrait sinon le port que `dead_port` vient de rendre.
+    let (listener, port) = live_listener();
+    let muet = format!("127.0.0.1:{}", dead_port());
+    // Le nom porte le PID : le verrou de retrait vit dans le registre partagé.
+    let nom = |base: &str| format!("ztest-{base}-{}", std::process::id());
+    let vieille = write_aged(&dir, &nom("vieille"), &muet, day + Duration::from_secs(60));
+    let recente = write_aged(&dir, &nom("recente"), &muet, day / 2);
+    // Un auditeur vit sur ce port, sans prouver son identité : conservée, même vieille.
+    let occupee = write_aged(&dir, &nom("occupee"), &format!("127.0.0.1:{port}"), day * 3);
+
+    let report = sweep_dir(&dir);
+    assert_eq!((report.expired, report.reaped), (1, 0), "{report:?}");
+    assert_eq!(report.undecided, 2, "{report:?}");
+    assert!(!vieille.exists() && recente.exists() && occupee.exists());
+    drop(listener);
+    let _ = fs::remove_dir_all(&dir);
+}

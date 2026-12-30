@@ -71,10 +71,10 @@ fn rpc(
     );
     // Comme la suite officielle : `inputResponses` et `requestState` sont au
     // niveau des `params` de la requête rejouée.
-    if let Some(responses) = round.responses.as_object() {
-        if !responses.is_empty() {
-            obj.insert("inputResponses".into(), round.responses.clone());
-        }
+    if let Some(responses) = round.responses.as_object()
+        && !responses.is_empty()
+    {
+        obj.insert("inputResponses".into(), round.responses.clone());
     }
     if let Some(state) = round.state {
         obj.insert("requestState".into(), json!(state));

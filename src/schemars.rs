@@ -684,15 +684,14 @@ fn integer_format_bounds(format: &str) -> Option<(i128, i128)> {
 fn publish_integer_bounds(node: &mut Value) {
     match node {
         Value::Object(object) => {
-            if node_declares_integer(object) {
-                if let Some((min, max)) = object
+            if node_declares_integer(object)
+                && let Some((min, max)) = object
                     .get("format")
                     .and_then(Value::as_str)
                     .and_then(integer_format_bounds)
-                {
-                    insert_bound(object, "minimum", min);
-                    insert_bound(object, "maximum", max);
-                }
+            {
+                insert_bound(object, "minimum", min);
+                insert_bound(object, "maximum", max);
             }
             for child in object.values_mut() {
                 publish_integer_bounds(child);
@@ -772,25 +771,19 @@ fn apply_node_defaults(
     // la chaîne une première fois hors parcours (budget consommé avant
     // examen) et ferait perdre les frères du point de coupe, que la
     // détection, elle, voit.
-    if let Some(map) = object.get("properties").and_then(Value::as_object) {
-        if let Some(instance) = value.as_object_mut() {
-            for (name, raw_child) in map {
-                match instance.get_mut(name) {
-                    Some(present) => {
-                        apply_node_defaults(document, raw_child, present, depth + 1, select);
-                    }
-                    None => {
-                        if let Some(default) = effective_default(document, raw_child, depth + 1) {
-                            let mut injected = default.clone();
-                            apply_node_defaults(
-                                document,
-                                raw_child,
-                                &mut injected,
-                                depth + 1,
-                                select,
-                            );
-                            instance.insert(name.clone(), injected);
-                        }
+    if let Some(map) = object.get("properties").and_then(Value::as_object)
+        && let Some(instance) = value.as_object_mut()
+    {
+        for (name, raw_child) in map {
+            match instance.get_mut(name) {
+                Some(present) => {
+                    apply_node_defaults(document, raw_child, present, depth + 1, select);
+                }
+                None => {
+                    if let Some(default) = effective_default(document, raw_child, depth + 1) {
+                        let mut injected = default.clone();
+                        apply_node_defaults(document, raw_child, &mut injected, depth + 1, select);
+                        instance.insert(name.clone(), injected);
                     }
                 }
             }
@@ -798,11 +791,11 @@ fn apply_node_defaults(
     }
 
     // Tableau : le schéma `items` s'applique à chaque élément.
-    if let Some(array) = value.as_array_mut() {
-        if let Some(items) = object.get("items").filter(|items| items.is_object()) {
-            for element in array {
-                apply_node_defaults(document, items, element, depth + 1, select);
-            }
+    if let Some(array) = value.as_array_mut()
+        && let Some(items) = object.get("items").filter(|items| items.is_object())
+    {
+        for element in array {
+            apply_node_defaults(document, items, element, depth + 1, select);
         }
     }
 
@@ -901,10 +894,8 @@ fn schema_has_default(document: &Value, node: &Value, depth: usize, path: &mut V
         }
     }
     // `items` (forme objet — même filtre que l'injection).
-    if !found {
-        if let Some(items) = object.get("items").filter(|items| items.is_object()) {
-            found = schema_has_default(document, items, depth + 1, path);
-        }
+    if !found && let Some(items) = object.get("items").filter(|items| items.is_object()) {
+        found = schema_has_default(document, items, depth + 1, path);
     }
     // Combinateurs : tableaux de schémas. La détection explore **toutes**
     // les branches — sur-ensemble de ce que l'injection retient (elle ne
@@ -962,10 +953,8 @@ fn schema_has_integer(document: &Value, node: &Value, depth: usize, path: &mut V
         }
     }
     // `items` (forme objet — même filtre que la normalisation).
-    if !found {
-        if let Some(items) = object.get("items").filter(|items| items.is_object()) {
-            found = schema_has_integer(document, items, depth + 1, path);
-        }
+    if !found && let Some(items) = object.get("items").filter(|items| items.is_object()) {
+        found = schema_has_integer(document, items, depth + 1, path);
     }
     // Combinateurs : tableaux de schémas (mêmes branches que la normalisation).
     if !found {
@@ -1043,15 +1032,15 @@ fn normalize_node_integers(
             // plage, la validation a déjà refusé (bornes publiées), donc la
             // conversion ne peut pas échouer ici.
             if node_declares_unsigned(object) {
-                if number.as_u64().is_none() {
-                    if let Some(n) = crate::zod::integral_u64(number) {
-                        *value = Value::Number(serde_json::Number::from(n));
-                    }
-                }
-            } else if number.as_i64().is_none() {
-                if let Some(n) = crate::zod::integral_i64(number) {
+                if number.as_u64().is_none()
+                    && let Some(n) = crate::zod::integral_u64(number)
+                {
                     *value = Value::Number(serde_json::Number::from(n));
                 }
+            } else if number.as_i64().is_none()
+                && let Some(n) = crate::zod::integral_i64(number)
+            {
+                *value = Value::Number(serde_json::Number::from(n));
             }
         }
         return;
@@ -1060,23 +1049,23 @@ fn normalize_node_integers(
 
     // Objet : chaque champ présent est descendu (les champs absents ne
     // portent pas de valeur à normaliser).
-    if let Some(map) = object.get("properties").and_then(Value::as_object) {
-        if let Some(instance) = value.as_object_mut() {
-            for (name, raw_child) in map {
-                let child = resolve_local_ref(document, raw_child);
-                if let Some(present) = instance.get_mut(name) {
-                    normalize_node_integers(document, child, present, depth + 1, path);
-                }
+    if let Some(map) = object.get("properties").and_then(Value::as_object)
+        && let Some(instance) = value.as_object_mut()
+    {
+        for (name, raw_child) in map {
+            let child = resolve_local_ref(document, raw_child);
+            if let Some(present) = instance.get_mut(name) {
+                normalize_node_integers(document, child, present, depth + 1, path);
             }
         }
     }
 
     // Tableau : le schéma `items` s'applique à chaque élément.
-    if let Some(array) = value.as_array_mut() {
-        if let Some(items) = object.get("items").filter(|items| items.is_object()) {
-            for element in array {
-                normalize_node_integers(document, items, element, depth + 1, path);
-            }
+    if let Some(array) = value.as_array_mut()
+        && let Some(items) = object.get("items").filter(|items| items.is_object())
+    {
+        for element in array {
+            normalize_node_integers(document, items, element, depth + 1, path);
         }
     }
 

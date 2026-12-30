@@ -262,7 +262,7 @@ et `RequestRejection` (rejet **avant** lecture du corps, donc sans `content-dige
 Mesure (2026-11-15, Windows x86-64, `rustc` 1.99.1) : projet jetable dans `%TEMP%`, `[workspace]` vide, `strip = true`,
 `lto = "fat"`, `codegen-units = 1`, panique `abort` ; binaire qui signe et vérifie un message (`ed25519-dalek`) puis
 construit un `ClientConfig` (`rustls`). Référence sans crate : **112 128 o** ; avec `ed25519-dalek` : **228 864 o** ;
-avec `rustls` de plus : **901 632 o**. MSRV du crate (1.85) respectée : `ed25519-dalek` déclare 1.85, `rustls` 1.71,
+avec `rustls` de plus : **901 632 o**. MSRV du crate (1.85 à la mesure, 1.88 depuis la `0.13`) respectée : `ed25519-dalek` déclare 1.85, `rustls` 1.71,
 `ring` 1.66, `rcgen` 1.71.
 
 Décompte **mesuré** des transitives (`cargo tree -e normal --prefix none`, noms de paquets dédoublonnés, racine et

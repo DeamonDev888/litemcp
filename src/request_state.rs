@@ -270,8 +270,8 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     message.extend_from_slice(&bit_len.to_be_bytes());
 
     let mut schedule = [0u32; 64];
-    for block in message.chunks_exact(64) {
-        for (index, word) in block.chunks_exact(4).enumerate() {
+    for block in message.as_chunks::<64>().0 {
+        for (index, word) in block.as_chunks::<4>().0.iter().enumerate() {
             schedule[index] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
         }
         for index in 16..64 {
@@ -359,7 +359,7 @@ const B64URL_ALPHABET: &[u8; 64] =
 
 fn b64url_encode(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks_exact(3) {
+    for chunk in data.as_chunks::<3>().0 {
         let triple = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
         out.push(B64URL_ALPHABET[(triple >> 18) as usize & 63] as char);
         out.push(B64URL_ALPHABET[(triple >> 12) as usize & 63] as char);

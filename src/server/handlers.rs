@@ -431,10 +431,10 @@ impl ServerCore {
                 .get("method")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if let Some(cap) = protocol::embedded_request::client_capability(embedded_method) {
-                if !client_caps.is_some_and(|caps| has_client_capability(caps, cap)) {
-                    missing.insert(cap, json!({}));
-                }
+            if let Some(cap) = protocol::embedded_request::client_capability(embedded_method)
+                && !client_caps.is_some_and(|caps| has_client_capability(caps, cap))
+            {
+                missing.insert(cap, json!({}));
             }
         }
         if !missing.is_empty() {
@@ -701,10 +701,10 @@ impl ServerCore {
         }
         // **Normalisation des entiers intégraux** (même contrat que
         // `tools/call`) : après validation réussie uniquement.
-        if let (Some(schema), Some(value)) = (&def.schema, prepared.as_mut()) {
-            if schema.has_integers() {
-                schema.normalize_integers(value);
-            }
+        if let (Some(schema), Some(value)) = (&def.schema, prepared.as_mut())
+            && schema.has_integers()
+        {
+            schema.normalize_integers(value);
         }
         let arguments = prepared.as_ref().unwrap_or(arguments);
         let handler = def.handler.clone();
@@ -828,49 +828,49 @@ impl ServerCore {
         };
         // Filtrage de la référence (voir le commentaire de la fonction) :
         // décidé avant toute lecture d'argument, donc avant le fournisseur.
-        if self.auth_gate.is_some() {
-            if let Some(required) = self.completion_rights(&reference) {
-                let context = auth::current();
-                let element = match &reference {
-                    CompleteReference::Prompt { name, .. } => name.as_str(),
-                    CompleteReference::Resource { uri } => uri.as_str(),
-                };
-                let refusal = match context.as_ref() {
-                    None => Some(AuthRefusal {
-                        verdict: auth::AuthVerdict::Unauthenticated,
-                        reason: "unauthenticated",
-                        wire_reason: "unauthenticated",
-                        retry_after: None,
-                    }),
-                    Some(context) if !rights_held(context, &required) => Some(AuthRefusal {
-                        verdict: auth::AuthVerdict::RightMissing,
-                        reason: "right_missing",
-                        wire_reason: "right_missing",
-                        retry_after: None,
-                    }),
-                    Some(_) => None,
-                };
-                if let Some(refusal) = refusal {
-                    self.emit_auth_decision(
-                        protocol::method::COMPLETION_COMPLETE,
-                        Some(element),
-                        context.as_ref().map(AuthContext::client),
-                        refusal.verdict,
-                        Some(refusal.reason),
-                    );
-                    return (
-                        Outgoing::failure(id.clone(), forbidden_error(&refusal)).to_bounded(cap),
-                        CallStatus::ProtocolError(ErrorObject::FORBIDDEN),
-                    );
-                }
+        if self.auth_gate.is_some()
+            && let Some(required) = self.completion_rights(&reference)
+        {
+            let context = auth::current();
+            let element = match &reference {
+                CompleteReference::Prompt { name, .. } => name.as_str(),
+                CompleteReference::Resource { uri } => uri.as_str(),
+            };
+            let refusal = match context.as_ref() {
+                None => Some(AuthRefusal {
+                    verdict: auth::AuthVerdict::Unauthenticated,
+                    reason: "unauthenticated",
+                    wire_reason: "unauthenticated",
+                    retry_after: None,
+                }),
+                Some(context) if !rights_held(context, &required) => Some(AuthRefusal {
+                    verdict: auth::AuthVerdict::RightMissing,
+                    reason: "right_missing",
+                    wire_reason: "right_missing",
+                    retry_after: None,
+                }),
+                Some(_) => None,
+            };
+            if let Some(refusal) = refusal {
                 self.emit_auth_decision(
                     protocol::method::COMPLETION_COMPLETE,
                     Some(element),
                     context.as_ref().map(AuthContext::client),
-                    auth::AuthVerdict::Allowed,
-                    None,
+                    refusal.verdict,
+                    Some(refusal.reason),
+                );
+                return (
+                    Outgoing::failure(id.clone(), forbidden_error(&refusal)).to_bounded(cap),
+                    CallStatus::ProtocolError(ErrorObject::FORBIDDEN),
                 );
             }
+            self.emit_auth_decision(
+                protocol::method::COMPLETION_COMPLETE,
+                Some(element),
+                context.as_ref().map(AuthContext::client),
+                auth::AuthVerdict::Allowed,
+                None,
+            );
         }
         let argument = match params.get("argument") {
             Some(Value::Object(a)) => {
@@ -1191,10 +1191,10 @@ impl ServerCore {
         // publiée) : `3.0`/`1e2` deviennent des entiers exacts, le handler
         // reçoit ce que `as_i64()` sait lire. Aucune conversion hors plage,
         // aucune valeur non entière touchée.
-        if let (Some(schema), Some(value)) = (&tool.schema, prepared.as_mut()) {
-            if schema.has_integers() {
-                schema.normalize_integers(value);
-            }
+        if let (Some(schema), Some(value)) = (&tool.schema, prepared.as_mut())
+            && schema.has_integers()
+        {
+            schema.normalize_integers(value);
         }
         let arguments = prepared.as_ref().unwrap_or(arguments);
         // ------------------------------------------------------------------
@@ -1203,75 +1203,72 @@ impl ServerCore {
         // que le handler va recevoir. Rien n'est mis en file ni mémorisé : un
         // `Pending` est rendu au client, qui réessaie.
         // ------------------------------------------------------------------
-        if let Some(gate) = self.auth_gate.as_deref() {
-            if gate.approval_required.contains(name) {
-                let context = auth::current();
-                let refusal = match (gate.approval_policy.as_deref(), context.as_ref()) {
-                    // `require_approval` sans politique : échec fermé — un outil
-                    // marqué sensible ne s'exécute pas faute de décideur.
-                    (None, _) => Some(AuthRefusal {
-                        verdict: auth::AuthVerdict::ApprovalDenied,
-                        reason: "approval_policy_missing",
-                        wire_reason: "approval_denied",
-                        retry_after: None,
-                    }),
-                    // Aucune identité sur le fil : ne devrait pas arriver (le
-                    // dispatch a refusé en amont) — échec fermé malgré tout.
-                    (Some(_), None) => Some(AuthRefusal {
-                        verdict: auth::AuthVerdict::Unauthenticated,
-                        reason: "unauthenticated",
-                        wire_reason: "unauthenticated",
-                        retry_after: None,
-                    }),
-                    (Some(policy), Some(context)) => {
-                        let request = auth::ApprovalRequest {
-                            client: context.client(),
-                            tool: name,
-                            arguments,
-                            request_id: id,
-                        };
-                        // Une panique de la politique est un refus, jamais une
-                        // interruption du service.
-                        match std::panic::catch_unwind(AssertUnwindSafe(|| policy.decide(&request)))
-                        {
-                            Ok(auth::ApprovalVerdict::Approved) => None,
-                            Ok(auth::ApprovalVerdict::Denied) => Some(AuthRefusal {
-                                verdict: auth::AuthVerdict::ApprovalDenied,
-                                reason: "approval_denied",
-                                wire_reason: "approval_denied",
-                                retry_after: None,
-                            }),
-                            Ok(auth::ApprovalVerdict::Pending { retry_after }) => {
-                                Some(AuthRefusal {
-                                    verdict: auth::AuthVerdict::ApprovalPending,
-                                    reason: "approval_pending",
-                                    wire_reason: "approval_pending",
-                                    retry_after,
-                                })
-                            }
-                            Err(_) => Some(AuthRefusal {
-                                verdict: auth::AuthVerdict::ApprovalDenied,
-                                reason: "approval_policy_panicked",
-                                wire_reason: "approval_denied",
-                                retry_after: None,
-                            }),
-                        }
+        if let Some(gate) = self.auth_gate.as_deref()
+            && gate.approval_required.contains(name)
+        {
+            let context = auth::current();
+            let refusal = match (gate.approval_policy.as_deref(), context.as_ref()) {
+                // `require_approval` sans politique : échec fermé — un outil
+                // marqué sensible ne s'exécute pas faute de décideur.
+                (None, _) => Some(AuthRefusal {
+                    verdict: auth::AuthVerdict::ApprovalDenied,
+                    reason: "approval_policy_missing",
+                    wire_reason: "approval_denied",
+                    retry_after: None,
+                }),
+                // Aucune identité sur le fil : ne devrait pas arriver (le
+                // dispatch a refusé en amont) — échec fermé malgré tout.
+                (Some(_), None) => Some(AuthRefusal {
+                    verdict: auth::AuthVerdict::Unauthenticated,
+                    reason: "unauthenticated",
+                    wire_reason: "unauthenticated",
+                    retry_after: None,
+                }),
+                (Some(policy), Some(context)) => {
+                    let request = auth::ApprovalRequest {
+                        client: context.client(),
+                        tool: name,
+                        arguments,
+                        request_id: id,
+                    };
+                    // Une panique de la politique est un refus, jamais une
+                    // interruption du service.
+                    match std::panic::catch_unwind(AssertUnwindSafe(|| policy.decide(&request))) {
+                        Ok(auth::ApprovalVerdict::Approved) => None,
+                        Ok(auth::ApprovalVerdict::Denied) => Some(AuthRefusal {
+                            verdict: auth::AuthVerdict::ApprovalDenied,
+                            reason: "approval_denied",
+                            wire_reason: "approval_denied",
+                            retry_after: None,
+                        }),
+                        Ok(auth::ApprovalVerdict::Pending { retry_after }) => Some(AuthRefusal {
+                            verdict: auth::AuthVerdict::ApprovalPending,
+                            reason: "approval_pending",
+                            wire_reason: "approval_pending",
+                            retry_after,
+                        }),
+                        Err(_) => Some(AuthRefusal {
+                            verdict: auth::AuthVerdict::ApprovalDenied,
+                            reason: "approval_policy_panicked",
+                            wire_reason: "approval_denied",
+                            retry_after: None,
+                        }),
                     }
-                };
-                if let Some(refusal) = refusal {
-                    self.emit_auth_decision(
-                        protocol::method::TOOLS_CALL,
-                        Some(name),
-                        context.as_ref().map(|c| c.client()),
-                        refusal.verdict,
-                        Some(refusal.reason),
-                    );
-                    return (
-                        Outgoing::failure(id.clone(), forbidden_error(&refusal))
-                            .to_bounded(response_cap),
-                        CallStatus::ProtocolError(ErrorObject::FORBIDDEN),
-                    );
                 }
+            };
+            if let Some(refusal) = refusal {
+                self.emit_auth_decision(
+                    protocol::method::TOOLS_CALL,
+                    Some(name),
+                    context.as_ref().map(|c| c.client()),
+                    refusal.verdict,
+                    Some(refusal.reason),
+                );
+                return (
+                    Outgoing::failure(id.clone(), forbidden_error(&refusal))
+                        .to_bounded(response_cap),
+                    CallStatus::ProtocolError(ErrorObject::FORBIDDEN),
+                );
             }
         }
         // Exécution du handler, bornée par `tool_timeout` (défaut 30 s) — sauf

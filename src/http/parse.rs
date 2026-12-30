@@ -357,10 +357,11 @@ pub(super) fn header_has_media_type(value: &str, media_type: &str) -> bool {
             return false;
         }
         for param in segments {
-            if let Some((k, v)) = trim_ows(param).split_once('=') {
-                if trim_ows(k).eq_ignore_ascii_case("q") && is_zero_qvalue(trim_ows(v)) {
-                    return false;
-                }
+            if let Some((k, v)) = trim_ows(param).split_once('=')
+                && trim_ows(k).eq_ignore_ascii_case("q")
+                && is_zero_qvalue(trim_ows(v))
+            {
+                return false;
             }
         }
         true

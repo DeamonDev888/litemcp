@@ -88,13 +88,12 @@ pub(super) fn is_valid_host(value: &str) -> bool {
             }
         }
     };
-    if let Some(port) = port_opt {
-        if port.is_empty()
+    if let Some(port) = port_opt
+        && (port.is_empty()
             || !port.bytes().all(|b| b.is_ascii_digit())
-            || port.parse::<u16>().is_err()
-        {
-            return false;
-        }
+            || port.parse::<u16>().is_err())
+    {
+        return false;
     }
     true
 }

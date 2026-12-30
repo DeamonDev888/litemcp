@@ -76,13 +76,12 @@ pub fn is_semver(value: &str) -> bool {
         Some((c, b)) => (c, Some(b)),
         None => (value, None),
     };
-    if let Some(build) = build {
-        if build
+    if let Some(build) = build
+        && build
             .split('.')
             .any(|ident| !identifiant_alphanumerique(ident))
-        {
-            return false;
-        }
+    {
+        return false;
     }
     let (coeur, pre) = match coeur_pre.split_once('-') {
         Some((c, p)) => (c, Some(p)),
@@ -218,12 +217,12 @@ pub fn assert_version_coherence(
         ));
     }
     for (nom, valeur) in [("tag", tag_version), ("input", input_version)] {
-        if let Some(valeur) = valeur {
-            if valeur != publish_version {
-                return Err(format!(
-                    "{nom} '{valeur}' ≠ version du manifeste racine '{publish_version}' - abandon avant toute publication"
-                ));
-            }
+        if let Some(valeur) = valeur
+            && valeur != publish_version
+        {
+            return Err(format!(
+                "{nom} '{valeur}' ≠ version du manifeste racine '{publish_version}' - abandon avant toute publication"
+            ));
         }
     }
     exigence_exacte(&facts.macros_req, &facts.macros_version)?;
@@ -261,10 +260,11 @@ pub fn expected_tag_version(
         return Ok(None);
     };
     if let Some(tag) = refer.strip_prefix("refs/tags/") {
-        if let Some(version) = tag.strip_prefix('v') {
-            if !version.is_empty() && is_semver(version) {
-                return Ok(Some(version.to_string()));
-            }
+        if let Some(version) = tag.strip_prefix('v')
+            && !version.is_empty()
+            && is_semver(version)
+        {
+            return Ok(Some(version.to_string()));
         }
         return Err(format!(
             "tag '{tag}' non conforme (attendu vX.Y.Z) - abandon avant toute publication"

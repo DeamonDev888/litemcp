@@ -8,6 +8,10 @@
 //! l'en-tête `Authorization: Bearer …` optionnel, et déplie `structuredContent`
 //! (ou le premier bloc texte JSON).
 //!
+//! [`Client::legacy`] parle aux serveurs des révisions précédentes (handshake
+//! `initialize`, `Mcp-Session-Id`) ; [`Client::keep_alive`] réutilise la
+//! connexion ; [`Client::total_timeout`] borne la durée d'un appel entier.
+//!
 //! En HTTPS (feature `tls`), la vérification du serveur est **toujours**
 //! exigée (aucune option « ignorer le certificat ») : fournissez soit
 //! [`Client::pinned`] ([`crate::auth::PinnedServer`]), soit une autorité /
@@ -24,23 +28,30 @@
 //! ```
 
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::{BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::protocol::{
-    META_CLIENT_CAPABILITIES, META_PROGRESS_TOKEN, META_PROTOCOL_VERSION, NOTIFICATION_PROGRESS,
-    PROTOCOL_VERSION,
+    LEGACY_PROTOCOL_VERSION, META_CLIENT_CAPABILITIES, META_PROGRESS_TOKEN, META_PROTOCOL_VERSION,
+    NOTIFICATION_PROGRESS, PROTOCOL_VERSION, encode_base64,
 };
+
+mod wire;
+use wire::{Channel, Connection, ParsedUrl, ReadError, Response, SseParser, Timed, parse_http_url};
 
 /// Erreurs renvoyées par [`Client`].
 #[derive(Debug)]
 pub enum ClientError {
     /// URL invalide ou schéma non supporté (`http://`, ou `https://` avec la feature `tls`).
     InvalidUrl(String),
+    /// En-tête refusé avant tout envoi : nom ou valeur interdits (retour à la
+    /// ligne, caractère de contrôle), ou en-tête réservé au transport.
+    InvalidHeader(String),
     /// Erreur de configuration ou de vérification TLS 1.3 (feature `tls`).
     #[cfg(feature = "tls")]
     Tls(String),
@@ -60,6 +71,7 @@ impl fmt::Display for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidUrl(msg) => write!(f, "litemcp client: invalid URL: {msg}"),
+            Self::InvalidHeader(msg) => write!(f, "litemcp client: invalid header: {msg}"),
             #[cfg(feature = "tls")]
             Self::Tls(msg) => write!(f, "litemcp client: TLS error: {msg}"),
             Self::Io { url, source } => write!(f, "litemcp client: I/O error ({url}): {source}"),
@@ -86,16 +98,42 @@ impl std::error::Error for ClientError {
     }
 }
 
+/// Session ouverte par `initialize` ([`Client::legacy`]).
+#[derive(Clone)]
+struct Session {
+    id: Option<String>,
+    version: String,
+    /// Résultat d'`initialize`, rendu par [`Client::discover`].
+    server: Value,
+}
+
+/// En-têtes posés par le transport : les laisser redéfinir désynchroniserait
+/// la requête.
+const RESERVED_HEADERS: [&str; 5] = [
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "content-type",
+];
+
 /// Borne par défaut d'une réponse lue par [`Client`].
 const DEFAULT_MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Client HTTP/1.1 (et HTTPS/TLS 1.3 avec la feature `tls`) synchrone parlant
-/// MCP `2026-07-28` en profil strict.
+/// MCP `2026-07-28` en profil strict (ou une révision à `initialize`, voir
+/// [`Client::legacy`]).
 pub struct Client {
     url: String,
     bearer: Option<String>,
+    headers: Vec<(String, String)>,
     connect_timeout: Duration,
     read_timeout: Duration,
+    total_timeout: Option<Duration>,
+    legacy: bool,
+    session: Mutex<Option<Session>>,
+    keep_alive: bool,
+    idle: Mutex<Option<Connection>>,
     max_response_bytes: usize,
     next_id: AtomicU64,
     #[cfg(feature = "tls")]
@@ -118,8 +156,14 @@ impl Client {
         Self {
             url: url.into(),
             bearer: None,
+            headers: Vec::new(),
             connect_timeout: Duration::from_secs(5),
             read_timeout: Duration::from_secs(60),
+            total_timeout: None,
+            legacy: false,
+            session: Mutex::new(None),
+            keep_alive: false,
+            idle: Mutex::new(None),
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             next_id: AtomicU64::new(1),
             #[cfg(feature = "tls")]
@@ -144,6 +188,44 @@ impl Client {
         self
     }
 
+    /// Ajoute un en-tête à chaque requête (même nom : le dernier l'emporte ;
+    /// `Authorization` remplace [`Client::bearer`]). Un nom ou une valeur
+    /// invalide, ou un en-tête réservé au transport (`Host`, `Content-Length`…),
+    /// fait échouer l'appel avec [`ClientError::InvalidHeader`], sans rien envoyer.
+    #[must_use]
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        let name = name.into();
+        self.headers.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
+        self.headers.push((name, value.into()));
+        self
+    }
+
+    /// Parle aux serveurs des révisions antérieures : `initialize` au premier
+    /// appel, puis `Mcp-Session-Id` et la version négociée sur chaque requête.
+    /// Une session oubliée par le serveur (`404`) est rouverte une fois.
+    #[must_use]
+    pub fn legacy(mut self, legacy: bool) -> Self {
+        self.legacy = legacy;
+        self
+    }
+
+    /// Garde la connexion ouverte entre deux appels (défaut : non). Une requête
+    /// n'est jamais rejouée : si le serveur ferme la connexion à l'instant même
+    /// de l'envoi, l'appel échoue avec [`ClientError::Io`].
+    #[must_use]
+    pub fn keep_alive(mut self, keep_alive: bool) -> Self {
+        self.keep_alive = keep_alive;
+        self
+    }
+
+    /// Borne la durée **totale** d'un appel, connexion comprise (défaut :
+    /// aucune) — [`Client::read_timeout`] ne borne que l'inactivité.
+    #[must_use]
+    pub fn total_timeout(mut self, timeout: Duration) -> Self {
+        self.total_timeout = Some(timeout);
+        self
+    }
+
     /// Règle le délai maximal de connexion TCP (défaut : 5 s).
     #[must_use]
     pub fn connect_timeout(mut self, timeout: Duration) -> Self {
@@ -165,24 +247,6 @@ impl Client {
     pub fn max_response_bytes(mut self, max: usize) -> Self {
         self.max_response_bytes = max;
         self
-    }
-
-    fn read_response(&self, stream: impl Read) -> Result<Vec<u8>, ClientError> {
-        let max = self.max_response_bytes;
-        let mut raw = Vec::new();
-        stream
-            .take((max as u64).saturating_add(1))
-            .read_to_end(&mut raw)
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?;
-        if raw.len() > max {
-            return Err(ClientError::InvalidResponse(format!(
-                "response larger than {max} bytes"
-            )));
-        }
-        Ok(raw)
     }
 
     /// Épingle l'empreinte SHA-256 du certificat feuille du serveur
@@ -279,8 +343,13 @@ impl Client {
         &self.url
     }
 
-    /// Appelle `server/discover`.
+    /// Appelle `server/discover` ; avec [`Client::legacy`], rend le résultat
+    /// d'`initialize`.
     pub fn discover(&self) -> Result<Value, ClientError> {
+        if self.legacy {
+            let deadline = self.deadline();
+            return Ok(self.session(&parse_http_url(&self.url)?, deadline)?.server);
+        }
         self.call_raw("server/discover", None, json!({}))
     }
 
@@ -300,14 +369,7 @@ impl Client {
                 "arguments": arguments,
             }),
         )?;
-        let payload = extract_tool_payload(&result);
-        if result.get("isError").and_then(Value::as_bool) == Some(true) {
-            return Err(ClientError::ToolError {
-                tool: name.to_owned(),
-                payload,
-            });
-        }
-        Ok(payload)
+        unwrap_tool_result(name, &result)
     }
 
     /// Appelle `tools/call` avec un `progressToken` en demandant `text/event-stream` :
@@ -322,170 +384,222 @@ impl Client {
     where
         F: FnMut(Value),
     {
-        let parsed = parse_http_url(&self.url)?;
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let token = format!("litemcp-prog-{id}");
-
-        let params = json!({
-            "_meta": {
-                META_PROTOCOL_VERSION: PROTOCOL_VERSION,
-                META_CLIENT_CAPABILITIES: {},
-                META_PROGRESS_TOKEN: token,
-            },
-            "name": name,
-            "arguments": arguments,
-        });
-
-        let body = serde_json::to_vec(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "tools/call",
-            "params": params,
-        }))
-        .map_err(|e| ClientError::InvalidResponse(e.to_string()))?;
-
-        let mut req = format!(
-            "POST {} HTTP/1.1\r\n\
-             Host: {}\r\n\
-             Content-Type: application/json\r\n\
-             Accept: text/event-stream, application/json\r\n\
-             MCP-Protocol-Version: {PROTOCOL_VERSION}\r\n\
-             Mcp-Method: tools/call\r\n\
-             Mcp-Name: {name}\r\n",
-            parsed.path, parsed.host_header
-        );
-        if let Some(tok) = &self.bearer {
-            req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
-        }
-        req.push_str(&format!(
-            "Content-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        ));
-
-        let raw = self.send_http_request(&parsed, &req, &body)?;
-
-        let (status, content_type, resp_body) = parse_http_response_with_ct(&raw)?;
-        if !(200..300).contains(&status) {
-            let text = String::from_utf8_lossy(&resp_body);
-            return Err(ClientError::HttpStatus {
-                status,
-                body: text.chars().take(300).collect(),
-            });
-        }
-
-        let final_envelope = if content_type
-            .to_ascii_lowercase()
-            .contains("text/event-stream")
-        {
-            let text = String::from_utf8_lossy(&resp_body);
-            let mut last_response: Option<Value> = None;
-            for line in text.lines() {
-                let Some(data) = line.strip_prefix("data:") else {
-                    continue;
-                };
-                let trimmed = data.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(ev) = serde_json::from_str::<Value>(trimmed) {
-                    if ev.get("method").and_then(Value::as_str) == Some(NOTIFICATION_PROGRESS) {
-                        if let Some(p) = ev.get("params") {
-                            on_progress(p.clone());
-                        }
-                    } else if ev.get("id").is_some() {
-                        last_response = Some(ev);
-                    }
-                }
-            }
-            last_response.ok_or_else(|| {
-                ClientError::InvalidResponse("SSE stream ended without JSON-RPC response".into())
-            })?
-        } else {
-            serde_json::from_slice(&resp_body)
-                .map_err(|e| ClientError::InvalidResponse(e.to_string()))?
-        };
-
-        if let Some(err) = final_envelope.get("error") {
-            let code = err.get("code").and_then(Value::as_i64).unwrap_or(-32603);
-            let message = err
-                .get("message")
-                .and_then(Value::as_str)
-                .map_or_else(|| err.to_string(), str::to_owned);
-            return Err(ClientError::JsonRpc { code, message });
-        }
-
-        let result = final_envelope.get("result").cloned().unwrap_or(Value::Null);
-        let payload = extract_tool_payload(&result);
-        if result.get("isError").and_then(Value::as_bool) == Some(true) {
-            return Err(ClientError::ToolError {
-                tool: name.to_owned(),
-                payload,
-            });
-        }
-        Ok(payload)
+        let result = self.request(
+            "tools/call",
+            Some(name),
+            json!({
+                "name": name,
+                "arguments": arguments,
+            }),
+            Some(&mut on_progress),
+        )?;
+        unwrap_tool_result(name, &result)
     }
 
-    /// Envoie un appel JSON-RPC MCP `2026-07-28` arbitraire et renvoie le champ `result`.
+    /// Envoie un appel JSON-RPC MCP arbitraire et renvoie le champ `result`.
     pub fn call_raw(
         &self,
         method: &str,
         mcp_name: Option<&str>,
-        mut params: Value,
+        params: Value,
+    ) -> Result<Value, ClientError> {
+        self.request(method, mcp_name, params, None)
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.total_timeout
+            .and_then(|total| Instant::now().checked_add(total))
+    }
+
+    fn io(&self, source: std::io::Error) -> ClientError {
+        ClientError::Io {
+            url: self.url.clone(),
+            source,
+        }
+    }
+
+    fn read_error(&self, error: ReadError) -> ClientError {
+        match error {
+            ReadError::Io(source) => self.io(source),
+            ReadError::Invalid(message) => ClientError::InvalidResponse(message),
+        }
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        mcp_name: Option<&str>,
+        params: Value,
+        on_progress: Option<&mut dyn FnMut(Value)>,
     ) -> Result<Value, ClientError> {
         let parsed = parse_http_url(&self.url)?;
+        let deadline = self.deadline();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-
-        let meta = json!({
-            META_PROTOCOL_VERSION: PROTOCOL_VERSION,
-            META_CLIENT_CAPABILITIES: {}
-        });
-        if let Some(obj) = params.as_object_mut() {
-            obj.entry("_meta".to_owned()).or_insert(meta);
-        } else {
-            params = json!({ "_meta": meta });
+        let mut params = match params {
+            Value::Object(params) => params,
+            _ => serde_json::Map::new(),
+        };
+        let mut meta = serde_json::Map::new();
+        if !self.legacy {
+            meta.insert(META_PROTOCOL_VERSION.to_owned(), json!(PROTOCOL_VERSION));
+            meta.insert(META_CLIENT_CAPABILITIES.to_owned(), json!({}));
         }
-
-        let body = serde_json::to_vec(&json!({
+        if on_progress.is_some() {
+            let token = format!("litemcp-prog-{id}");
+            meta.insert(META_PROGRESS_TOKEN.to_owned(), json!(token));
+        }
+        if !meta.is_empty() {
+            params
+                .entry("_meta".to_owned())
+                .or_insert(Value::Object(meta));
+        }
+        let message = json!({
             "jsonrpc": "2.0",
             "id": id,
             "method": method,
             "params": params,
-        }))
-        .map_err(|e| ClientError::InvalidResponse(e.to_string()))?;
+        });
 
-        let mut req = format!(
-            "POST {} HTTP/1.1\r\n\
-             Host: {}\r\n\
-             Content-Type: application/json\r\n\
-             Accept: application/json\r\n\
-             MCP-Protocol-Version: {PROTOCOL_VERSION}\r\n\
-             Mcp-Method: {method}\r\n",
-            parsed.path, parsed.host_header
-        );
-        if let Some(name) = mcp_name {
-            req.push_str(&format!("Mcp-Name: {name}\r\n"));
+        let mut ignore = |_| {};
+        let on_progress = on_progress.unwrap_or(&mut ignore);
+        if !self.legacy {
+            return self
+                .post(&parsed, deadline, mcp_name, &message, None, on_progress)
+                .map(|(result, _)| result);
         }
-        if let Some(tok) = &self.bearer {
-            req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
+        let session = self.session(&parsed, deadline)?;
+        match self.post(
+            &parsed,
+            deadline,
+            None,
+            &message,
+            Some(&session),
+            on_progress,
+        ) {
+            // Session inconnue du serveur : la requête n'a pas été traitée.
+            Err(ClientError::HttpStatus { status: 404, .. }) if session.id.is_some() => {
+                let mut current = lock(&self.session);
+                if current.as_ref().is_some_and(|s| s.id == session.id) {
+                    *current = None;
+                }
+                drop(current);
+                let session = self.session(&parsed, deadline)?;
+                self.post(
+                    &parsed,
+                    deadline,
+                    None,
+                    &message,
+                    Some(&session),
+                    on_progress,
+                )
+            }
+            other => other,
         }
-        req.push_str(&format!(
-            "Content-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        ));
+        .map(|(result, _)| result)
+    }
 
-        let raw = self.send_http_request(&parsed, &req, &body)?;
+    /// Session `initialize` en cours, ouverte au besoin. Le verrou est tenu
+    /// pendant l'ouverture : deux appels simultanés n'en créent qu'une.
+    fn session(
+        &self,
+        parsed: &ParsedUrl,
+        deadline: Option<Instant>,
+    ) -> Result<Session, ClientError> {
+        let mut current = lock(&self.session);
+        if let Some(session) = current.as_ref() {
+            return Ok(session.clone());
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let initialize = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": LEGACY_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": { "name": "litemcp", "version": env!("CARGO_PKG_VERSION") },
+            },
+        });
+        let (server, session_id) =
+            self.post(parsed, deadline, None, &initialize, None, &mut |_| {})?;
+        let session = Session {
+            id: session_id,
+            version: server
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or(LEGACY_PROTOCOL_VERSION)
+                .to_owned(),
+            server,
+        };
+        let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        self.post(
+            parsed,
+            deadline,
+            None,
+            &initialized,
+            Some(&session),
+            &mut |_| {},
+        )?;
+        *current = Some(session.clone());
+        Ok(session)
+    }
 
-        let (status, resp_body) = parse_http_response(&raw)?;
-        if !(200..300).contains(&status) {
-            let text = String::from_utf8_lossy(&resp_body);
+    /// Un échange HTTP. Rend `result` et l'éventuel `Mcp-Session-Id` ; une
+    /// notification (message sans `id`) rend `null`.
+    fn post(
+        &self,
+        parsed: &ParsedUrl,
+        deadline: Option<Instant>,
+        mcp_name: Option<&str>,
+        message: &Value,
+        session: Option<&Session>,
+        on_progress: &mut dyn FnMut(Value),
+    ) -> Result<(Value, Option<String>), ClientError> {
+        let body =
+            serde_json::to_vec(message).map_err(|e| ClientError::InvalidResponse(e.to_string()))?;
+        let head = self.request_head(parsed, mcp_name, message, session, body.len())?;
+
+        let kept = lock(&self.idle).take();
+        let mut connection = match kept.and_then(|mut c| wire::is_idle(&mut c).then_some(c)) {
+            Some(mut connection) => {
+                connection.get_mut().socket().deadline = deadline;
+                connection
+            }
+            None => self.connect(parsed, deadline)?,
+        };
+        let channel = connection.get_mut();
+        channel
+            .write_all(head.as_bytes())
+            .and_then(|()| channel.write_all(&body))
+            .and_then(|()| channel.flush())
+            .map_err(|source| self.io(source))?;
+
+        let mut response = Response::read_head(&mut connection, self.max_response_bytes)
+            .map_err(|e| self.read_error(e))?;
+        let session_id = response.session_id.take();
+        if !(200..300).contains(&response.status) {
+            let body = response.body().map_err(|e| self.read_error(e))?;
             return Err(ClientError::HttpStatus {
-                status,
-                body: text.chars().take(300).collect(),
+                status: response.status,
+                body: String::from_utf8_lossy(&body).chars().take(300).collect(),
             });
         }
+        let Some(id) = message.get("id") else {
+            // Notification acceptée. Un `202` sans longueur n'aurait pour fin que la
+            // fermeture : inutile d'attendre un corps dont rien n'est lu.
+            return Ok((Value::Null, session_id));
+        };
 
-        let envelope: Value = serde_json::from_slice(&resp_body)
-            .map_err(|e| ClientError::InvalidResponse(e.to_string()))?;
+        let envelope = if response.content_type.contains("text/event-stream") {
+            self.read_events(&mut response, id, on_progress)?
+        } else {
+            let body = response.body().map_err(|e| self.read_error(e))?;
+            serde_json::from_slice(&body)
+                .map_err(|e| ClientError::InvalidResponse(e.to_string()))?
+        };
+        if self.keep_alive && response.reusable() {
+            *lock(&self.idle) = Some(connection);
+        }
 
         if let Some(err) = envelope.get("error") {
             let code = err.get("code").and_then(Value::as_i64).unwrap_or(-32603);
@@ -495,22 +609,137 @@ impl Client {
                 .map_or_else(|| err.to_string(), str::to_owned);
             return Err(ClientError::JsonRpc { code, message });
         }
-
-        Ok(envelope.get("result").cloned().unwrap_or(Value::Null))
+        let result = envelope.get("result").cloned().unwrap_or(Value::Null);
+        Ok((result, session_id))
     }
 
-    fn send_http_request(
+    /// Suit un flux SSE jusqu'à la réponse à `id` : un serveur qui garde le
+    /// flux ouvert ensuite ne retient pas l'appelant.
+    fn read_events(
+        &self,
+        response: &mut Response<'_, Connection>,
+        id: &Value,
+        on_progress: &mut dyn FnMut(Value),
+    ) -> Result<Value, ClientError> {
+        let mut parser = SseParser::default();
+        loop {
+            let block = response.block().map_err(|e| self.read_error(e))?;
+            let ended = block.is_none();
+            let events = match block {
+                Some(bytes) => parser.push(&bytes),
+                None => parser.finish().into_iter().collect(),
+            };
+            for event in events {
+                let Ok(event) = serde_json::from_str::<Value>(&event) else {
+                    continue;
+                };
+                match event.get("method").and_then(Value::as_str) {
+                    Some(NOTIFICATION_PROGRESS) => {
+                        if let Some(params) = event.get("params") {
+                            on_progress(params.clone());
+                        }
+                    }
+                    Some(_) => {} // autre message du serveur, pas notre réponse
+                    None if event.get("id") == Some(id)
+                        || (event.get("error").is_some()
+                            && event.get("id").is_none_or(Value::is_null)) =>
+                    {
+                        return Ok(event);
+                    }
+                    None => {}
+                }
+            }
+            if ended {
+                return Err(ClientError::InvalidResponse(
+                    "SSE stream ended without JSON-RPC response".into(),
+                ));
+            }
+        }
+    }
+
+    fn request_head(
         &self,
         parsed: &ParsedUrl,
-        req: &str,
-        body: &[u8],
-    ) -> Result<Vec<u8>, ClientError> {
+        mcp_name: Option<&str>,
+        message: &Value,
+        session: Option<&Session>,
+        body_len: usize,
+    ) -> Result<String, ClientError> {
+        let method = message["method"].as_str().unwrap_or_default();
+        let streams = self.legacy || message.pointer("/params/_meta/progressToken").is_some();
+        let mut headers: Vec<(&str, String)> = vec![
+            ("Host", parsed.host_header.clone()),
+            ("Content-Type", "application/json".into()),
+            (
+                "Accept",
+                if streams {
+                    "text/event-stream, application/json".into()
+                } else {
+                    "application/json".into()
+                },
+            ),
+        ];
+        if self.legacy {
+            if let Some(session) = session {
+                headers.push(("MCP-Protocol-Version", session.version.clone()));
+                if let Some(id) = &session.id {
+                    headers.push(("Mcp-Session-Id", id.clone()));
+                }
+            }
+        } else {
+            headers.push(("MCP-Protocol-Version", PROTOCOL_VERSION.into()));
+            headers.push(("Mcp-Method", method.to_owned()));
+            if let Some(name) = mcp_name {
+                headers.push(("Mcp-Name", encode_header_value(name)));
+            }
+        }
+        if let Some(token) = &self.bearer {
+            headers.push(("Authorization", format!("Bearer {token}")));
+        }
+        for (name, value) in &self.headers {
+            if RESERVED_HEADERS
+                .iter()
+                .any(|r| name.eq_ignore_ascii_case(r))
+            {
+                return Err(ClientError::InvalidHeader(format!("'{name}' is reserved")));
+            }
+            headers.retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
+            headers.push((name, value.clone()));
+        }
+
+        let mut head = format!("POST {} HTTP/1.1\r\n", parsed.path);
+        for (name, value) in &headers {
+            // La valeur n'est jamais citée dans l'erreur : ce peut être un secret.
+            let token = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+            if name.is_empty() || !name.chars().all(token) {
+                return Err(ClientError::InvalidHeader(format!("bad name {name:?}")));
+            }
+            if value.chars().any(|c| c.is_control() && c != '\t') {
+                return Err(ClientError::InvalidHeader(format!(
+                    "'{name}' contains a control character"
+                )));
+            }
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        let connection = if self.keep_alive {
+            "keep-alive"
+        } else {
+            "close"
+        };
+        head.push_str(&format!(
+            "Content-Length: {body_len}\r\nConnection: {connection}\r\n\r\n"
+        ));
+        Ok(head)
+    }
+
+    fn connect(
+        &self,
+        parsed: &ParsedUrl,
+        deadline: Option<Instant>,
+    ) -> Result<Connection, ClientError> {
         let addrs: Vec<_> = (parsed.host.as_str(), parsed.port)
             .to_socket_addrs()
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?
+            .map_err(|source| self.io(source))?
             .collect();
         if addrs.is_empty() {
             return Err(ClientError::InvalidUrl(format!(
@@ -518,83 +747,54 @@ impl Client {
                 parsed.host
             )));
         }
-
-        let mut last_err = None;
-        let mut tcp = None;
+        let mut last_err = std::io::Error::new(std::io::ErrorKind::NotConnected, "connect failed");
         for addr in addrs {
-            match TcpStream::connect_timeout(&addr, self.connect_timeout) {
-                Ok(s) => {
-                    tcp = Some(s);
+            let wait = match deadline.map(|d| d.saturating_duration_since(Instant::now())) {
+                Some(left) if left.is_zero() => {
+                    last_err =
+                        std::io::Error::new(std::io::ErrorKind::TimedOut, "total timeout exceeded");
                     break;
                 }
-                Err(e) => last_err = Some(e),
+                Some(left) => left.min(self.connect_timeout),
+                None => self.connect_timeout,
+            };
+            match TcpStream::connect_timeout(&addr, wait) {
+                Ok(tcp) => {
+                    // Requête écrite en deux fois : sans cela, Nagle retient la seconde.
+                    let _ = tcp.set_nodelay(true);
+                    let socket = Timed {
+                        tcp,
+                        read_timeout: self.read_timeout,
+                        deadline,
+                    };
+                    return Ok(BufReader::new(self.secure(parsed, socket)?));
+                }
+                Err(e) => last_err = e,
             }
         }
-        let stream = match tcp {
-            Some(s) => s,
-            None => {
-                return Err(ClientError::Io {
-                    url: self.url.clone(),
-                    source: last_err.unwrap_or_else(|| {
-                        std::io::Error::new(std::io::ErrorKind::NotConnected, "connect failed")
-                    }),
-                });
-            }
-        };
+        Err(self.io(last_err))
+    }
 
-        stream
-            .set_read_timeout(Some(self.read_timeout))
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?;
-        stream
-            .set_write_timeout(Some(Duration::from_secs(30)))
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?;
-
-        if parsed.is_https {
-            #[cfg(feature = "tls")]
-            {
-                let mut tls_stream = self.wrap_tls(parsed, stream)?;
-                tls_stream
-                    .write_all(req.as_bytes())
-                    .and_then(|()| tls_stream.write_all(body))
-                    .and_then(|()| tls_stream.flush())
-                    .map_err(|source| ClientError::Io {
-                        url: self.url.clone(),
-                        source,
-                    })?;
-                return self.read_response(tls_stream);
-            }
-            #[cfg(not(feature = "tls"))]
-            {
-                return Err(ClientError::InvalidUrl(
-                    "https:// requires the 'tls' feature".into(),
-                ));
-            }
+    fn secure(&self, parsed: &ParsedUrl, socket: Timed) -> Result<Channel, ClientError> {
+        if !parsed.is_https {
+            return Ok(Channel::Plain(socket));
         }
-
-        let mut stream = stream;
-        stream
-            .write_all(req.as_bytes())
-            .and_then(|()| stream.write_all(body))
-            .and_then(|()| stream.flush())
-            .map_err(|source| ClientError::Io {
-                url: self.url.clone(),
-                source,
-            })?;
-        self.read_response(stream)
+        #[cfg(feature = "tls")]
+        return self
+            .wrap_tls(parsed, socket)
+            .map(|tls| Channel::Tls(Box::new(tls)));
+        #[cfg(not(feature = "tls"))]
+        Err(ClientError::InvalidUrl(
+            "https:// requires the 'tls' feature".into(),
+        ))
     }
 
     #[cfg(feature = "tls")]
     fn wrap_tls(
         &self,
         parsed: &ParsedUrl,
-        stream: TcpStream,
-    ) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, ClientError> {
+        stream: Timed,
+    ) -> Result<rustls::StreamOwned<rustls::ClientConnection, Timed>, ClientError> {
         use std::sync::Arc;
 
         let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -737,145 +937,33 @@ pub fn extract_tool_payload(result: &Value) -> Value {
     }
 }
 
-struct ParsedUrl {
-    is_https: bool,
-    host: String,
-    port: u16,
-    host_header: String,
-    path: String,
-}
-
-fn parse_http_url(url: &str) -> Result<ParsedUrl, ClientError> {
-    let (is_https, default_port, rest) = if let Some(rest) = url.strip_prefix("http://") {
-        (false, 80u16, rest)
-    } else if let Some(rest) = url.strip_prefix("https://") {
-        #[cfg(not(feature = "tls"))]
-        {
-            let _ = rest;
-            return Err(ClientError::InvalidUrl(
-                "https:// requires the 'tls' feature".into(),
-            ));
-        }
-        #[cfg(feature = "tls")]
-        (true, 443u16, rest)
-    } else {
-        return Err(ClientError::InvalidUrl(format!(
-            "expected http:// or https:// URL, got '{url}'"
-        )));
-    };
-    let (authority, path) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, "/"),
-    };
-    if authority.is_empty() {
-        return Err(ClientError::InvalidUrl("missing host".into()));
+fn unwrap_tool_result(name: &str, result: &Value) -> Result<Value, ClientError> {
+    let payload = extract_tool_payload(result);
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        return Err(ClientError::ToolError {
+            tool: name.to_owned(),
+            payload,
+        });
     }
-    let (host, port) = if let Some(stripped) = authority.strip_prefix('[') {
-        let end = stripped
-            .find(']')
-            .ok_or_else(|| ClientError::InvalidUrl("unclosed IPv6 literal".into()))?;
-        let host = stripped[..end].to_owned();
-        let after = &stripped[end + 1..];
-        let port = match after.strip_prefix(':') {
-            Some(p) => p
-                .parse::<u16>()
-                .map_err(|_| ClientError::InvalidUrl(format!("invalid port '{p}'")))?,
-            None => default_port,
-        };
-        (host, port)
-    } else if let Some((h, p)) = authority.rsplit_once(':') {
-        let port = p
-            .parse::<u16>()
-            .map_err(|_| ClientError::InvalidUrl(format!("invalid port '{p}'")))?;
-        (h.to_owned(), port)
+    Ok(payload)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Valeur de `Mcp-Name` : telle quelle si elle est en ASCII visible, sinon sous
+/// la sentinelle `=?base64?…?=` (SEP-2243) — un nom accentué passe, un retour à
+/// la ligne ne peut pas ajouter d'en-tête.
+fn encode_header_value(value: &str) -> String {
+    let plain = value.bytes().all(|b| (0x20..0x7f).contains(&b))
+        && value.trim() == value
+        && !value.starts_with("=?");
+    if plain {
+        value.to_owned()
     } else {
-        (authority.to_owned(), default_port)
-    };
-    Ok(ParsedUrl {
-        is_https,
-        host,
-        port,
-        host_header: authority.to_owned(),
-        path: path.to_owned(),
-    })
-}
-
-fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>), ClientError> {
-    let (status, _ct, body) = parse_http_response_with_ct(raw)?;
-    Ok((status, body))
-}
-
-fn parse_http_response_with_ct(raw: &[u8]) -> Result<(u16, String, Vec<u8>), ClientError> {
-    let header_end = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| ClientError::InvalidResponse("missing HTTP header terminator".into()))?;
-    let header_str = std::str::from_utf8(&raw[..header_end])
-        .map_err(|e| ClientError::InvalidResponse(e.to_string()))?;
-    let mut lines = header_str.lines();
-    let status_line = lines
-        .next()
-        .ok_or_else(|| ClientError::InvalidResponse("empty HTTP status line".into()))?;
-    let status: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| {
-            ClientError::InvalidResponse(format!("malformed status line: {status_line}"))
-        })?;
-
-    let mut is_chunked = false;
-    let mut content_type = String::new();
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("transfer-encoding")
-                && v.to_ascii_lowercase().contains("chunked")
-            {
-                is_chunked = true;
-            } else if k.trim().eq_ignore_ascii_case("content-type") {
-                content_type = v.trim().to_owned();
-            }
-        }
+        format!("=?base64?{}?=", encode_base64(value.as_bytes()))
     }
-
-    let body_slice = &raw[header_end + 4..];
-    let body = if is_chunked {
-        decode_chunked(body_slice)?
-    } else {
-        body_slice.to_vec()
-    };
-    Ok((status, content_type, body))
-}
-
-fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>, ClientError> {
-    let mut out = Vec::new();
-    loop {
-        let Some(crlf) = data.windows(2).position(|w| w == b"\r\n") else {
-            return Err(ClientError::InvalidResponse(
-                "truncated chunked body".into(),
-            ));
-        };
-        let size_str = std::str::from_utf8(&data[..crlf])
-            .map_err(|e| ClientError::InvalidResponse(e.to_string()))?
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim();
-        let size = usize::from_str_radix(size_str, 16)
-            .map_err(|_| ClientError::InvalidResponse(format!("bad chunk size '{size_str}'")))?;
-        data = &data[crlf + 2..];
-        if size == 0 {
-            break;
-        }
-        if data.len() < size + 2 {
-            return Err(ClientError::InvalidResponse(
-                "truncated chunk payload".into(),
-            ));
-        }
-        out.extend_from_slice(&data[..size]);
-        data = &data[size + 2..];
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -884,12 +972,222 @@ mod tests {
     use crate::error::ToolError;
     use crate::server::ServerBuilder;
 
+    /// Serveur factice : une fermeture par connexion acceptée, dans l'ordre.
+    fn scripted(
+        steps: Vec<Box<dyn FnOnce(TcpStream) + Send>>,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for step in steps {
+                step(listener.accept().unwrap().0);
+            }
+        });
+        (url, server)
+    }
+
+    fn read_request(stream: &mut TcpStream) -> String {
+        use std::io::{BufRead, Read};
+        let mut reader = BufReader::new(stream);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert_ne!(reader.read_line(&mut head).unwrap(), 0, "{head}");
+        }
+        let length = head
+            .lines()
+            .find_map(|l| l.strip_prefix("Content-Length: "))
+            .unwrap();
+        let mut body = vec![0; length.parse().unwrap()];
+        reader.read_exact(&mut body).unwrap();
+        head + &String::from_utf8(body).unwrap()
+    }
+
     #[test]
-    fn une_reponse_trop_grande_est_refusee() {
-        let client = Client::new("http://127.0.0.1:1/mcp").max_response_bytes(8);
-        assert_eq!(client.read_response(&b"12345678"[..]).unwrap(), b"12345678");
-        let err = client.read_response(&b"123456789"[..]).unwrap_err();
-        assert!(matches!(err, ClientError::InvalidResponse(_)), "{err}");
+    fn un_retour_a_la_ligne_n_ajoute_jamais_d_en_tete() {
+        let inject = "x\r\nX-Pirate: 1";
+        let url = "http://127.0.0.1:1/mcp";
+        let refused = [
+            Client::new(url).bearer(inject),
+            Client::new(url).header("X-A", inject),
+            Client::new(url).header("X-A\r\nX-B", "1"),
+            Client::new(url).header("Content-Length", "0"),
+        ];
+        for client in refused {
+            let err = client.discover().unwrap_err();
+            assert!(matches!(err, ClientError::InvalidHeader(_)), "{err}");
+            assert!(!err.to_string().contains("Pirate"), "{err}");
+        }
+        let err = Client::new(format!("{url}\r\nX-Pirate: 1")).discover();
+        assert!(matches!(err, Err(ClientError::InvalidUrl(_))));
+        let err = Client::new(url).call_raw(inject, None, json!({}));
+        assert!(matches!(err, Err(ClientError::InvalidHeader(_))));
+        assert_eq!(encode_header_value("outil"), "outil");
+        assert_eq!(encode_header_value("é"), "=?base64?w6k=?=");
+        assert!(!encode_header_value(inject).contains('\r'));
+    }
+
+    #[test]
+    fn un_outil_au_nom_accentue_s_appelle() {
+        let bound = ServerBuilder::new("test-accent-srv", "1.0.0")
+            .tool("écho", "Nom non ASCII", |_args| Ok(json!({ "ok": true })))
+            .bind("127.0.0.1:0")
+            .unwrap();
+        let client = Client::new(format!("http://{}/mcp", bound.local_addr().unwrap()));
+        let handle = bound.handle();
+        let srv = std::thread::spawn(move || drop(bound.serve()));
+        let result = client.call_tool("écho", json!({}));
+        handle.shutdown();
+        let _ = srv.join();
+        assert_eq!(result.unwrap(), json!({ "ok": true }));
+    }
+
+    #[test]
+    fn le_progres_arrive_avant_la_fin_et_la_reponse_n_attend_pas_la_fermeture() {
+        let (seen, wait_seen) = std::sync::mpsc::channel::<()>();
+        let (done, wait_done) = std::sync::mpsc::channel::<()>();
+        let (url, server) = scripted(vec![Box::new(move |mut stream: TcpStream| {
+            read_request(&mut stream);
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n\
+                      data: {\"method\":\"notifications/progress\",\ndata: \"params\":{\"progress\":1}}\n\n",
+                )
+                .unwrap();
+            // Le client doit avoir vu le progrès AVANT que la suite soit écrite.
+            wait_seen.recv_timeout(Duration::from_secs(10)).unwrap();
+            stream
+                .write_all(
+                    b"data: {\"id\":77,\"result\":{}}\n\ndata: {\"id\":1,\"result\":{\"structuredContent\":5}}\n\n",
+                )
+                .unwrap();
+            // Flux laissé ouvert : le client répond quand même.
+            wait_done.recv_timeout(Duration::from_secs(10)).unwrap();
+        })]);
+        let client = Client::new(url).total_timeout(Duration::from_secs(10));
+        let result = client.call_tool_with_progress("t", json!({}), |params| {
+            assert_eq!(params, json!({ "progress": 1 }));
+            seen.send(()).unwrap();
+        });
+        assert_eq!(result.unwrap(), json!(5));
+        done.send(()).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn le_delai_total_coupe_un_serveur_au_compte_gouttes() {
+        let (url, server) = scripted(vec![Box::new(|mut stream: TcpStream| {
+            read_request(&mut stream);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n");
+            while stream.write_all(b" ").is_ok() {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        })]);
+        let started = Instant::now();
+        let err = Client::new(url)
+            .total_timeout(Duration::from_millis(400))
+            .discover()
+            .unwrap_err();
+        assert!(matches!(err, ClientError::Io { .. }), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn la_connexion_gardee_sert_aux_appels_suivants_et_se_rouvre_si_fermee() {
+        let answer = |stream: &mut TcpStream, id: u64| {
+            assert!(read_request(stream).contains("Connection: keep-alive"));
+            let body = format!("{{\"id\":{id},\"result\":{id}}}");
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        };
+        let (closed, wait_closed) = std::sync::mpsc::channel::<()>();
+        let (url, server) = scripted(vec![
+            Box::new(move |mut stream: TcpStream| {
+                answer(&mut stream, 1);
+                answer(&mut stream, 2);
+                drop(stream);
+                closed.send(()).unwrap();
+            }),
+            Box::new(move |mut stream: TcpStream| answer(&mut stream, 3)),
+        ]);
+        let client = Client::new(url).keep_alive(true);
+        assert_eq!(client.discover().unwrap(), json!(1));
+        assert_eq!(client.discover().unwrap(), json!(2));
+        wait_closed.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(client.discover().unwrap(), json!(3));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn le_profil_legacy_ouvre_une_session_et_la_rouvre_si_elle_est_oubliee() {
+        fn step(
+            expected: &'static str,
+            session: Option<&'static str>,
+            reply: String,
+        ) -> Box<dyn FnOnce(TcpStream) + Send> {
+            Box::new(move |mut stream: TcpStream| {
+                let request = read_request(&mut stream);
+                assert!(request.contains(expected), "{expected} : {request}");
+                assert!(!request.contains("Mcp-Method"), "{request}");
+                let sent = request
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Mcp-Session-Id: "));
+                assert_eq!(sent, session, "{request}");
+                stream.write_all(reply.as_bytes()).unwrap();
+            })
+        }
+        let open = |id: u64, session: &str| {
+            let body = format!("{{\"id\":{id},\"result\":{{\"protocolVersion\":\"2025-06-18\"}}}}");
+            format!(
+                "HTTP/1.1 200 OK\r\nMcp-Session-Id: {session}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let accepted = || "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n".to_owned();
+        let list = "\"tools/list\"";
+        let (url, server) = scripted(vec![
+            step("\"initialize\"", None, open(2, "un")),
+            step("notifications/initialized", Some("un"), accepted()),
+            step(
+                list,
+                Some("un"),
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".into(),
+            ),
+            step("\"initialize\"", None, open(3, "deux")),
+            step("notifications/initialized", Some("deux"), accepted()),
+            step(
+                "MCP-Protocol-Version: 2025-06-18",
+                Some("deux"),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"id\":1,\"result\":7}\n\n".into(),
+            ),
+        ]);
+        let client = Client::new(url).legacy(true);
+        assert_eq!(client.list_tools().unwrap(), json!(7));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn le_profil_legacy_parle_a_un_serveur_litemcp_legacy() {
+        let bound = ServerBuilder::new("test-legacy-srv", "1.0.0")
+            .legacy(true)
+            .tool("echo", "Echo", |args| Ok(args.clone()))
+            .bind("127.0.0.1:0")
+            .unwrap();
+        let client =
+            Client::new(format!("http://{}/mcp", bound.local_addr().unwrap())).legacy(true);
+        let handle = bound.handle();
+        let srv = std::thread::spawn(move || drop(bound.serve()));
+        let server = client.discover();
+        let echoed = client.call_tool("echo", json!({ "a": 1 }));
+        handle.shutdown();
+        let _ = srv.join();
+        assert_eq!(server.unwrap()["serverInfo"]["name"], "test-legacy-srv");
+        assert_eq!(echoed.unwrap(), json!({ "a": 1 }));
     }
 
     #[test]

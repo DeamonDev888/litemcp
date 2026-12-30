@@ -311,7 +311,7 @@ impl Default for NonceCache {
 pub(crate) fn encode_nonce(nonce: &Nonce) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(22);
-    for chunk in nonce.chunks_exact(3) {
+    for chunk in nonce.as_chunks::<3>().0 {
         let Some([a, b, c]) = chunk.first_chunk::<3>() else {
             break;
         };
@@ -322,7 +322,7 @@ pub(crate) fn encode_nonce(nonce: &Nonce) -> String {
         out.push(ALPHABET[triple as usize & 63] as char);
     }
     // 16 octets = 5 triplets + 1 octet → deux caractères, sans padding.
-    if let Some(last) = nonce.chunks_exact(3).remainder().first() {
+    if let Some(last) = nonce.as_chunks::<3>().1.first() {
         let triple = u32::from(*last) << 16;
         out.push(ALPHABET[(triple >> 18) as usize & 63] as char);
         out.push(ALPHABET[(triple >> 12) as usize & 63] as char);

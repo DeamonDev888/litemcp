@@ -141,20 +141,20 @@ pub(super) fn handle_connection(stream: Conn, env: ConnectionEnv<'_>) -> std::io
         // TTL nul = pas de TTL (désactivé), comme documenté sur
         // [`crate::server::ServerBuilder::connection_ttl`].
         let now = Instant::now();
-        if let Some(conn_end) = connection_deadline {
-            if now >= conn_end {
-                break;
-            }
+        if let Some(conn_end) = connection_deadline
+            && now >= conn_end
+        {
+            break;
         }
         // Échéance absolue de la requête : budget courant OU TTL de
         // connexion, le premier qui arrive. Un `Duration::MAX` utilisateur
         // déborde d'Instant : `checked_add` renvoie None — cette source
         // n'impose alors aucune échéance (jamais de panic).
         let mut deadline = now.checked_add(request_budget);
-        if let Some(conn_end) = connection_deadline {
-            if deadline.is_none_or(|budget_end| conn_end < budget_end) {
-                deadline = Some(conn_end);
-            }
+        if let Some(conn_end) = connection_deadline
+            && deadline.is_none_or(|budget_end| conn_end < budget_end)
+        {
+            deadline = Some(conn_end);
         }
         // **Restauration du timeout de lecture** : `tighten_read_timeout`
         // ne fait que RESSERRER le timeout du socket (budget résiduel
@@ -813,36 +813,34 @@ pub(super) fn handle_connection(stream: Conn, env: ConnectionEnv<'_>) -> std::io
             && origin_seen
             && !origin_malformed
             && !sec_fetch_site_cross
-        {
-            if let (Some(origin_str), Some(host_str), Some(laddr)) = (
+            && let (Some(origin_str), Some(host_str), Some(laddr)) = (
                 origin_header_value.as_deref(),
                 host_header_value.as_deref(),
                 local_addr,
-            ) {
-                if !origin_str.eq_ignore_ascii_case("null") {
-                    // Préfixe attendu : le schéma **réel** du listener, pas
-                    // `http://` en dur — un navigateur même-origine sur TLS
-                    // porte `https://127.0.0.1:PORT` et était sinon rejeté.
-                    // La longueur suit le schéma (7 ou 8), sans troncature.
-                    let prefixe = format!("{scheme}://");
-                    let scheme_auth = if origin_str.len() >= prefixe.len()
-                        && origin_str[..prefixe.len()].eq_ignore_ascii_case(&prefixe)
-                    {
-                        Some(&origin_str[prefixe.len()..])
-                    } else {
-                        None
-                    };
-                    if let Some(auth) = scheme_auth {
-                        if auth.eq_ignore_ascii_case(host_str) {
-                            let expected_auth = match laddr {
-                                SocketAddr::V4(v4) => format!("{}:{}", v4.ip(), v4.port()),
-                                SocketAddr::V6(v6) => format!("[{}]:{}", v6.ip(), v6.port()),
-                            };
-                            if auth.eq_ignore_ascii_case(&expected_auth) {
-                                origin_allowed = true;
-                            }
-                        }
-                    }
+            )
+            && !origin_str.eq_ignore_ascii_case("null")
+        {
+            // Préfixe attendu : le schéma **réel** du listener, pas
+            // `http://` en dur — un navigateur même-origine sur TLS
+            // porte `https://127.0.0.1:PORT` et était sinon rejeté.
+            // La longueur suit le schéma (7 ou 8), sans troncature.
+            let prefixe = format!("{scheme}://");
+            let scheme_auth = if origin_str.len() >= prefixe.len()
+                && origin_str[..prefixe.len()].eq_ignore_ascii_case(&prefixe)
+            {
+                Some(&origin_str[prefixe.len()..])
+            } else {
+                None
+            };
+            if let Some(auth) = scheme_auth
+                && auth.eq_ignore_ascii_case(host_str)
+            {
+                let expected_auth = match laddr {
+                    SocketAddr::V4(v4) => format!("{}:{}", v4.ip(), v4.port()),
+                    SocketAddr::V6(v6) => format!("[{}]:{}", v6.ip(), v6.port()),
+                };
+                if auth.eq_ignore_ascii_case(&expected_auth) {
+                    origin_allowed = true;
                 }
             }
         }
@@ -1435,58 +1433,54 @@ pub(super) fn handle_connection(stream: Conn, env: ConnectionEnv<'_>) -> std::io
         // Conséquence du streaming : la tête part en `200 OK` et le verdict
         // JSON-RPC (succès **ou** erreur) voyage dans l'événement final — un
         // statut 4xx ne peut plus être annoncé une fois le flux ouvert.
-        if accept_sse {
-            if let Some(token) = progress_token_of(&body) {
-                respond_stream_head(&mut stream, response_version, &cors_headers)?;
-                // **Annulation coopérative** : le jeton du flux est lié au fil
-                // du dispatch (le fil du handler le réinstalle à son tour) ;
-                // la première écriture SSE qui échoue le lève, et le handler
-                // sort à son prochain point sûr (voir [`crate::cancel`]).
-                let cancellation = CancelToken::new();
-                // **Budget d'écriture du flux** : `write_budget`, le même que
-                // pour la réponse finale, mais compté en temps passé à
-                // écrire (voir [`SseProgressChannel`]) — pas en durée de vie,
-                // sinon un handler long qui progresse se ferait couper. Sous
-                // `no_tool_timeout()`, c'est la seule borne des émissions.
-                let channel = Arc::new(SseProgressChannel::new(
-                    stream.try_clone()?,
-                    token,
-                    cancellation.clone(),
-                    write_budget,
-                ));
-                let dispatch_result = {
-                    let _cancel = crate::cancel::bind(Some(cancellation));
-                    std::panic::catch_unwind(AssertUnwindSafe(|| match &auth_context {
-                        Some(context) => core.dispatch_authenticated_with_progress(
-                            &body,
-                            Some(&headers),
-                            context,
-                            channel.clone(),
-                        ),
-                        None => core.dispatch_request_with_progress(
-                            &body,
-                            Some(&headers),
-                            channel.clone(),
-                        ),
-                    }))
-                };
-                let reply = match dispatch_result {
-                    Ok(Some(resp)) => Some(resp.body),
-                    Ok(None) => None,
-                    Err(_) => Some(
-                        serde_json::json!({
-                            "jsonrpc": "2.0",
-                            "id": extract_request_id(&body),
-                            "error": { "code": -32603, "message": "internal error" }
-                        })
-                        .to_string()
-                        .into_bytes(),
+        if accept_sse && let Some(token) = progress_token_of(&body) {
+            respond_stream_head(&mut stream, response_version, &cors_headers)?;
+            // **Annulation coopérative** : le jeton du flux est lié au fil
+            // du dispatch (le fil du handler le réinstalle à son tour) ;
+            // la première écriture SSE qui échoue le lève, et le handler
+            // sort à son prochain point sûr (voir [`crate::cancel`]).
+            let cancellation = CancelToken::new();
+            // **Budget d'écriture du flux** : `write_budget`, le même que
+            // pour la réponse finale, mais compté en temps passé à
+            // écrire (voir [`SseProgressChannel`]) — pas en durée de vie,
+            // sinon un handler long qui progresse se ferait couper. Sous
+            // `no_tool_timeout()`, c'est la seule borne des émissions.
+            let channel = Arc::new(SseProgressChannel::new(
+                stream.try_clone()?,
+                token,
+                cancellation.clone(),
+                write_budget,
+            ));
+            let dispatch_result = {
+                let _cancel = crate::cancel::bind(Some(cancellation));
+                std::panic::catch_unwind(AssertUnwindSafe(|| match &auth_context {
+                    Some(context) => core.dispatch_authenticated_with_progress(
+                        &body,
+                        Some(&headers),
+                        context,
+                        channel.clone(),
                     ),
-                };
-                channel.finish(reply.as_deref())?;
-                shutdown_gracefully(&mut stream);
-                break;
-            }
+                    None => {
+                        core.dispatch_request_with_progress(&body, Some(&headers), channel.clone())
+                    }
+                }))
+            };
+            let reply = match dispatch_result {
+                Ok(Some(resp)) => Some(resp.body),
+                Ok(None) => None,
+                Err(_) => Some(
+                    serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": extract_request_id(&body),
+                        "error": { "code": -32603, "message": "internal error" }
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ),
+            };
+            channel.finish(reply.as_deref())?;
+            shutdown_gracefully(&mut stream);
+            break;
         }
 
         let dispatch_result = std::panic::catch_unwind(AssertUnwindSafe(|| match &auth_context {

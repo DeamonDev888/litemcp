@@ -86,12 +86,14 @@ jobs:
         run: cargo doc --workspace --no-deps --all-features
 
   msrv:
-    # MSRV déclaré dans Cargo.toml (rust-version = "1.85") : vérifié à part
+    # MSRV déclaré dans Cargo.toml (rust-version = "1.88") : vérifié à part
     # pour ne pas bloquer le job principal sur la toolchain stable.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@ccc8c1f930153b792217f06c65a38f23a882993a # 1.85
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.88"
       - name: Check MSRV
         run: cargo check --workspace --all-targets --all-features
 

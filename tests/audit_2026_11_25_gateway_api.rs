@@ -112,10 +112,10 @@ fn envoyer_et_lire(
         if ligne.is_empty() {
             break;
         }
-        if let Some((nom, valeur)) = ligne.split_once(':') {
-            if nom.trim().eq_ignore_ascii_case("content-length") {
-                longueur = valeur.trim().parse().expect("content-length numérique");
-            }
+        if let Some((nom, valeur)) = ligne.split_once(':')
+            && nom.trim().eq_ignore_ascii_case("content-length")
+        {
+            longueur = valeur.trim().parse().expect("content-length numérique");
         }
     }
     let mut tampon = vec![0u8; longueur];

@@ -341,10 +341,10 @@ impl ServerBuilder {
             .entry(tool_name.to_string())
             .or_default()
             .push(capability.to_string());
-        if let Some(tool) = self.tools.get_mut(tool_name) {
-            if !tool.required_capabilities.contains(&capability.to_string()) {
-                tool.required_capabilities.push(capability.to_string());
-            }
+        if let Some(tool) = self.tools.get_mut(tool_name)
+            && !tool.required_capabilities.contains(&capability.to_string())
+        {
+            tool.required_capabilities.push(capability.to_string());
         }
         self
     }
@@ -2232,27 +2232,27 @@ impl ServerBuilder {
         // occupe le port. Un échec d'écriture est silencieux (commodité
         // d'intégration, jamais une condition).
         let mut announce_name = None;
-        if self.announce {
-            if let Some(mut addr) = listener.local_addr().ok().filter(|a| a.port() != 0) {
-                addr.set_ip(match addr.ip() {
-                    std::net::IpAddr::V4(ip) if ip.is_unspecified() => {
-                        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
-                    }
-                    std::net::IpAddr::V6(ip) if ip.is_unspecified() => {
-                        std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
-                    }
-                    other => other,
-                });
-                crate::registry::announce_at_with(
-                    &self.name,
-                    &self.version,
-                    addr,
-                    instance_id,
-                    self.verifier.is_some(),
-                    announced_fingerprint.as_deref(),
-                );
-                announce_name = Some((self.name.clone(), addr.port()));
-            }
+        if self.announce
+            && let Some(mut addr) = listener.local_addr().ok().filter(|a| a.port() != 0)
+        {
+            addr.set_ip(match addr.ip() {
+                std::net::IpAddr::V4(ip) if ip.is_unspecified() => {
+                    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                }
+                std::net::IpAddr::V6(ip) if ip.is_unspecified() => {
+                    std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+                }
+                other => other,
+            });
+            crate::registry::announce_at_with(
+                &self.name,
+                &self.version,
+                addr,
+                instance_id,
+                self.verifier.is_some(),
+                announced_fingerprint.as_deref(),
+            );
+            announce_name = Some((self.name.clone(), addr.port()));
         }
         // `mem::take` plutôt qu'un move direct : `merge_pending` emprunte
         // `self` (annotations en attente) — un move partiel de `self.tools`

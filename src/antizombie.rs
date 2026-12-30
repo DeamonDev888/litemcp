@@ -115,6 +115,13 @@ const ANNOUNCEMENT_MAX_BYTES: u64 = 64 * 1024;
 /// fichier temporaire d'un écrivain concurrent **vivant** : il est respecté.
 pub const DEBRIS_AGE: Duration = Duration::from_secs(60);
 
+/// Âge au-delà duquel une annonce de **bouclage** dont le port ne répond plus
+/// est retirée. Un refus isolé ne prouve pas la mort, mais une annonce est
+/// écrite au démarrage et retirée à l'arrêt : un jour après, un port local
+/// muet deux fois de suite est la trace d'un process tué. Sans cette borne, le
+/// registre grossissait indéfiniment et chaque lecteur sondait des morts.
+pub const ANNOUNCEMENT_STALE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// Plafond de lecture d'une **réponse de sonde** — les en-têtes d'une sonde
 /// de santé font quelques centaines d'octets ; un répondant bavard est
 /// coupé (borne partagée par la sonde claire et la sonde TLS).
@@ -165,6 +172,9 @@ pub struct SweepReport {
     /// lui-même (retrait dans le `Drop` de
     /// [`BoundServer`](crate::http::BoundServer)).
     pub own_skipped: usize,
+    /// Annonces de bouclage plus vieilles que [`ANNOUNCEMENT_STALE_AGE`] dont
+    /// le port n'accepte plus de connexion, retirées.
+    pub expired: usize,
     /// Fichiers `.tmp` orphelins (plus vieux que [`DEBRIS_AGE`]) retirés.
     pub debris: usize,
     /// Fichiers `.json` laissés **sans sonde** : budget
@@ -355,7 +365,7 @@ fn announcement_stem(name: &str) -> Option<&str> {
 /// Pourquoi une entrée n'a pas pu être lue comme une annonce — chaque refus
 /// a une conséquence différente dans le bilan (voir [`sweep_dir`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReadRefusal {
+pub(crate) enum ReadRefusal {
     /// Entrée qui n'est pas un fichier régulier (dossier, lien symbolique,
     /// FIFO, socket, périphérique) : jamais ouverte.
     NotARegularFile,
@@ -375,7 +385,10 @@ enum ReadRefusal {
 /// (constante privée `ANNOUNCEMENT_MAX_BYTES`) : un fichier plus gros n'est
 /// pas une annonce, et le lire épuiserait la mémoire sur un fichier sparse ou
 /// un lien vers un périphérique.
-fn read_announcement(path: &Path, inspected: &fs::Metadata) -> Result<Vec<u8>, ReadRefusal> {
+pub(crate) fn read_announcement(
+    path: &Path,
+    inspected: &fs::Metadata,
+) -> Result<Vec<u8>, ReadRefusal> {
     let file_type = inspected.file_type();
     if !file_type.is_file() || file_type.is_symlink() {
         return Err(ReadRefusal::NotARegularFile);
@@ -597,6 +610,7 @@ pub fn sweep_dir(dir: &Path) -> SweepReport {
             report.skipped += 1;
             continue;
         }
+        let mut expired = false;
         let probe_started = Instant::now();
         let verdict = probe_identity(probe_addr, expected, empreinte);
         probe_spent += probe_started.elapsed();
@@ -611,6 +625,25 @@ pub fn sweep_dir(dir: &Path) -> SweepReport {
                 // Refus, timeout, réponse illisible, identité absente : le
                 // doute profite à l'annonce — un refus TCP n'est pas une
                 // preuve de mort.
+                report.undecided += 1;
+                continue;
+            }
+            Identity::Silent
+                if probe_addr.ip().is_loopback() && older_than(&path, ANNOUNCEMENT_STALE_AGE) =>
+            {
+                // Second essai : écarte un serveur vivant dont la file
+                // d'attente était pleine à l'instant de la première sonde.
+                let retry_started = Instant::now();
+                std::thread::sleep(Duration::from_millis(50));
+                let again = probe_identity(probe_addr, expected, empreinte);
+                probe_spent += retry_started.elapsed();
+                if !matches!(again, Identity::Silent) {
+                    report.undecided += 1;
+                    continue;
+                }
+                expired = true;
+            }
+            Identity::Silent => {
                 report.undecided += 1;
                 continue;
             }
@@ -674,6 +707,7 @@ pub fn sweep_dir(dir: &Path) -> SweepReport {
             }
         });
         match removed {
+            Some(true) if expired => report.expired += 1,
             Some(true) => report.reaped += 1,
             Some(false) => report.undecided += 1,
             // Verrou non acquis : rejugé au prochain sweep.
@@ -691,8 +725,11 @@ enum Identity {
     /// Une **autre** instance (identité différente) occupe le port : preuve
     /// positive que l'annonceur n'y possède plus rien.
     Usurped,
-    /// Rien de prouvable — port sans réponse (refus/timeout : un serveur
-    /// vivant peut refuser), réponse illisible, identité absente : doute,
+    /// Aucune connexion possible (refus ou délai) : un serveur vivant peut
+    /// refuser un instant — un doute, sauf pour une annonce de bouclage plus
+    /// vieille que [`ANNOUNCEMENT_STALE_AGE`].
+    Silent,
+    /// Rien de prouvable — réponse illisible, identité absente : doute,
     /// l'annonce est conservée.
     Unproven,
 }
@@ -735,7 +772,7 @@ fn probe_identity(addr: SocketAddr, expected: u64, empreinte: Option<&str>) -> I
     }
     let mut stream = match TcpStream::connect_timeout(&addr, PROBE_TIMEOUT) {
         Ok(stream) => stream,
-        Err(_) => return Identity::Unproven, // refus ou timeout : pas une preuve
+        Err(_) => return Identity::Silent, // refus ou timeout : pas une preuve
     };
     let _ = stream.set_read_timeout(Some(PROBE_TIMEOUT));
     let _ = stream.set_write_timeout(Some(PROBE_TIMEOUT));
@@ -945,7 +982,7 @@ mod pinned_probe {
         };
         let stream = match TcpStream::connect_timeout(&addr, PROBE_TIMEOUT) {
             Ok(stream) => stream,
-            Err(_) => return Identity::Unproven, // refus ou timeout : pas une preuve
+            Err(_) => return Identity::Silent, // refus ou timeout : pas une preuve
         };
         let _ = stream.set_read_timeout(Some(PROBE_TIMEOUT));
         let _ = stream.set_write_timeout(Some(PROBE_TIMEOUT));
@@ -1001,7 +1038,7 @@ fn count_corrupt_removal(report: &mut SweepReport, outcome: std::io::Result<()>)
 /// (`0.0.0.0` → `127.0.0.1`, `::` → `::1`) : on sonde ce que l'instance a
 /// elle-même publié, jamais un bouclage figé. `None` = adresse absente ou
 /// illisible (versions antérieures, documents étrangers).
-fn probe_addr_of(doc: &serde_json::Value) -> Option<SocketAddr> {
+pub(crate) fn probe_addr_of(doc: &serde_json::Value) -> Option<SocketAddr> {
     let addr: SocketAddr = doc.get("addr")?.as_str()?.parse().ok()?;
     Some(match addr.ip() {
         std::net::IpAddr::V4(ip) if ip.is_unspecified() => SocketAddr::new(
@@ -1301,7 +1338,7 @@ mod tests {
         let free_addr = free.local_addr().unwrap();
         drop(free);
         assert!(
-            matches!(probe_identity(free_addr, 42, None), Identity::Unproven),
+            matches!(probe_identity(free_addr, 42, None), Identity::Silent),
             "un refus TCP n'est pas une preuve de mort"
         );
     }

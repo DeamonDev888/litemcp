@@ -18,19 +18,15 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 /// → 4 caractères dont `==`).
 pub(crate) fn encode(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks_exact(3) {
-        let [first, second, third] = chunk else {
-            // `chunks_exact(3)` garantit trois octets ; le motif évite toute
-            // indexation directe sur un tampon venu du réseau.
-            return out;
-        };
+    let (triples, rest) = data.as_chunks::<3>();
+    for [first, second, third] in triples {
         let triple = (u32::from(*first) << 16) | (u32::from(*second) << 8) | u32::from(*third);
         out.push(ALPHABET[(triple >> 18) as usize & 63] as char);
         out.push(ALPHABET[(triple >> 12) as usize & 63] as char);
         out.push(ALPHABET[(triple >> 6) as usize & 63] as char);
         out.push(ALPHABET[triple as usize & 63] as char);
     }
-    match data.chunks_exact(3).remainder() {
+    match rest {
         [] => {}
         [first] => {
             let triple = u32::from(*first) << 16;
@@ -46,7 +42,7 @@ pub(crate) fn encode(data: &[u8]) -> String {
             out.push(ALPHABET[(triple >> 6) as usize & 63] as char);
             out.push('=');
         }
-        _ => unreachable!("chunks_exact(3) ne rend jamais plus de deux octets"),
+        _ => unreachable!("as_chunks ne rend jamais plus de deux octets"),
     }
     out
 }
@@ -59,15 +55,13 @@ pub(crate) fn encode(data: &[u8]) -> String {
 /// octet rendraient les empreintes ambiguës).
 pub(crate) fn decode(input: &str) -> Result<Vec<u8>, InvalidBase64> {
     let bytes = input.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err(InvalidBase64);
     }
     let quads = bytes.len() / 4;
     let mut out = Vec::with_capacity(quads * 3);
-    for (index, chunk) in bytes.chunks_exact(4).enumerate() {
-        let [_, _, third, fourth] = chunk else {
-            return Err(InvalidBase64);
-        };
+    for (index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        let [_, _, third, fourth] = chunk;
         let last = index + 1 == quads;
         let padding = match (*third, *fourth) {
             (b'=', b'=') => 2,

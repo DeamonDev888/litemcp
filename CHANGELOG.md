@@ -12,6 +12,32 @@ Format : [Keep a Changelog](https://keepachangelog.com/) — versioning : SemVer
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-29
+
+### Ajouté
+
+- **Client (`litemcp::client::Client`)** : `.header(nom, valeur)`, `.total_timeout(durée)` (borne l'appel entier, là où `.read_timeout` ne borne que l'inactivité), `.keep_alive(true)` (connexion réutilisée, jamais de requête rejouée) et `.legacy(true)` pour les serveurs des révisions à `initialize` (session `Mcp-Session-Id`, version négociée, réouverture si la session est oubliée).
+- **`litemcp::registry::announcements()`** : lecture publique et bornée des serveurs annoncés sur la machine (`Announcement`), avec les mêmes contrôles que le sweep.
+- **Audit de sécurité hebdomadaire** des dépendances (`audit.yml`), en plus de celui de chaque push.
+
+### Modifié
+
+- **Rust 1.88 minimum** (1.85 auparavant), pour `litemcp` et `litemcp-macros` 0.4.4.
+- **`ClientError::InvalidHeader`** : nouvelle variante ; un `match` exhaustif sur `ClientError` doit la traiter.
+- **Client** : la réponse est lue jusqu'à sa fin annoncée, sans attendre la fermeture de la connexion ; un corps tronqué est une erreur.
+- **`rcgen` 0.14.12**.
+
+### Corrigé
+
+- **`Client::call_tool_with_progress`** : les notifications arrivent pendant l'exécution (elles étaient rendues toutes ensemble à la fin), les événements SSE à plusieurs lignes `data:` sont lus, et un serveur qui garde le flux ouvert ne retient plus l'appelant.
+- **Client** : un nom d'outil non ASCII est encodé dans `Mcp-Name` (`=?base64?…?=`).
+- **Anti-zombie** : une annonce locale de plus de 24 h dont le port ne répond plus est retirée (`SweepReport::expired`). Un process tué laissait la sienne pour toujours.
+
+### Sécurité
+
+- **Client** : un retour à la ligne dans un jeton, un nom d'outil, une méthode ou l'URL ne peut plus ajouter d'en-tête à la requête.
+- **`time` 0.3.47 et suivants** : l'exception RUSTSEC-2026-0009 est retirée.
+
 ## [0.12.8] - 2026-12-26
 
 ### Corrigé

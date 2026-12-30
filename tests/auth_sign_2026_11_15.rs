@@ -44,7 +44,7 @@ const CORPS_401: &[u8] =
     br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}"#;
 
 fn hex(texte: &str) -> Vec<u8> {
-    assert!(texte.len() % 2 == 0, "hexadecimal impair");
+    assert!(texte.len().is_multiple_of(2), "hexadecimal impair");
     (0..texte.len() / 2)
         .map(|index| u8::from_str_radix(&texte[index * 2..index * 2 + 2], 16).expect("hexadecimal"))
         .collect()

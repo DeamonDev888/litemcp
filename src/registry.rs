@@ -214,6 +214,145 @@ pub(crate) fn announcement_certificate_fingerprint(doc: &serde_json::Value) -> O
         .filter(|valeur| !valeur.is_empty())
 }
 
+/// Un serveur annoncé dans le registre — lu par [`announcements`].
+///
+/// Une annonce dit qu'un serveur **a démarré**, pas qu'il vit : un process tué
+/// laisse la sienne. Tout y est déclaré par l'annonceur, donc à vérifier (sonde
+/// `/health`, empreinte épinglée) avant de lui confier un secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Announcement {
+    /// Nom du serveur (celui du fichier).
+    pub name: String,
+    /// Version déclarée.
+    pub version: Option<String>,
+    /// Adresse **connectable** : une écoute sur toutes les interfaces
+    /// (`0.0.0.0`, `::`) est rendue en bouclage.
+    pub addr: SocketAddr,
+    /// Identité d'instance, comparable à l'en-tête `X-Instance-Id` de `/health`.
+    pub instance: Option<u64>,
+    /// PID de l'annonceur.
+    pub pid: Option<u32>,
+    /// Le serveur exige une authentification.
+    pub auth_required: bool,
+    /// Empreinte du certificat servi : le serveur parle TLS.
+    pub certificate_fingerprint: Option<String>,
+    /// Chemin de l'exécutable.
+    pub exe: Option<String>,
+    /// Ligne de commande.
+    pub args: Vec<String>,
+    /// Dossier de travail.
+    pub cwd: Option<String>,
+}
+
+impl Announcement {
+    fn parse(name: &str, body: &[u8]) -> Option<Self> {
+        let doc: serde_json::Value = serde_json::from_slice(body).ok()?;
+        let text = |key: &str| {
+            doc.get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        let addr = crate::antizombie::probe_addr_of(&doc).or_else(|| {
+            // Format historique, sans `addr` : le port, en bouclage.
+            let port = u16::try_from(doc.get("port")?.as_u64()?).ok()?;
+            Some(SocketAddr::from(([127, 0, 0, 1], port)))
+        })?;
+        if addr.port() == 0 {
+            return None;
+        }
+        Some(Self {
+            name: name.to_owned(),
+            version: text("version"),
+            addr,
+            instance: doc.get("instance").and_then(serde_json::Value::as_u64),
+            pid: doc
+                .get("pid")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|pid| u32::try_from(pid).ok()),
+            auth_required: doc.get("authRequired") == Some(&serde_json::Value::Bool(true)),
+            certificate_fingerprint: announcement_certificate_fingerprint(&doc).map(str::to_owned),
+            exe: text("exe"),
+            args: doc
+                .get("args")
+                .and_then(serde_json::Value::as_array)
+                .map(|args| {
+                    args.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            cwd: text("cwd"),
+        })
+    }
+
+    /// Adresse MCP (`http://127.0.0.1:23081/mcp`), en `https` si l'annonce
+    /// publie une empreinte de certificat.
+    #[must_use]
+    pub fn url(&self) -> String {
+        let scheme = if self.certificate_fingerprint.is_some() {
+            "https"
+        } else {
+            "http"
+        };
+        format!("{scheme}://{}/mcp", self.addr)
+    }
+}
+
+/// Nombre maximal de fichiers examinés par [`announcements`].
+const MAX_ANNOUNCEMENTS: usize = 512;
+
+/// Serveurs annoncés sur cette machine, triés par nom. Vide si le dossier est
+/// absent ou n'est pas privé (voir [`registry_dir`]).
+///
+/// La lecture est bornée (64 Kio par fichier, 512 fichiers) et ne suit aucun
+/// lien ; sous Unix, un fichier d'un autre utilisateur est ignoré. Un fichier
+/// illisible ou mal formé est passé, jamais supprimé.
+#[must_use]
+pub fn announcements() -> Vec<Announcement> {
+    announcements_in(&registry_dir())
+}
+
+/// [`announcements`] sur un dossier explicite.
+#[must_use]
+pub fn announcements_in(dir: &Path) -> Vec<Announcement> {
+    if validate_private_dir(dir).is_err() {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    #[cfg(unix)]
+    let owner = {
+        use std::os::unix::fs::MetadataExt as _;
+        fs::symlink_metadata(dir).ok().map(|meta| meta.uid())
+    };
+    let mut found: Vec<Announcement> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name();
+            let name = file.to_str()?.strip_suffix(".json")?;
+            is_safe_name(name).then(|| (name.to_owned(), entry.path()))
+        })
+        .take(MAX_ANNOUNCEMENTS)
+        .filter_map(|(name, path)| {
+            let meta = fs::symlink_metadata(&path).ok()?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                if owner.is_some_and(|uid| meta.uid() != uid) {
+                    return None;
+                }
+            }
+            let body = crate::antizombie::read_announcement(&path, &meta).ok()?;
+            Announcement::parse(&name, &body)
+        })
+        .collect();
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found
+}
+
 /// Identité d'instance — un `u64` non nul propre à CETTE instance liée :
 /// publiée dans l'annonce (`instance`) et servie par `/health` (en-tête
 /// `X-Instance-Id`) pour qu'une sonde puisse prouver quelle instance occupe
@@ -1220,5 +1359,40 @@ mod tests {
         // `remove_dir` retire la jonction elle-même, jamais la cible.
         let _ = fs::remove_dir(&lien);
         let _ = fs::remove_dir_all(&cible);
+    }
+
+    #[test]
+    fn les_annonces_sont_lues_bornees_et_triees() {
+        let dir = std::env::temp_dir().join(format!("litemcp-annonces-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        create_private_dir(&dir).unwrap();
+        let put = |file: &str, body: &str| fs::write(dir.join(file), body).unwrap();
+        put(
+            "b.json",
+            r#"{"addr":"0.0.0.0:4002","port":4002,"instance":7,"pid":12,"authRequired":true,
+                "certificateFingerprint":"sha256:ab","args":["x","--y"]}"#,
+        );
+        put("a.json", r#"{"port":4001}"#);
+        put("casse.json", "{");
+        put("sans-port.json", r#"{"name":"x"}"#);
+        put("port-nul.json", r#"{"port":0}"#);
+        put("note.txt", r#"{"port":4003}"#);
+        put(
+            "geant.json",
+            &format!(r#"{{"port":4004,"x":"{}"}}"#, "x".repeat(70_000)),
+        );
+        fs::create_dir(dir.join("dossier.json")).unwrap();
+
+        let found = announcements_in(&dir);
+        let names: Vec<&str> = found.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(found[0].url(), "http://127.0.0.1:4001/mcp");
+        assert_eq!(found[1].url(), "https://127.0.0.1:4002/mcp");
+        assert_eq!((found[1].instance, found[1].pid), (Some(7), Some(12)));
+        assert!(found[1].auth_required && !found[0].auth_required);
+        assert_eq!(found[1].args, ["x", "--y"]);
+        assert!(dir.join("casse.json").exists(), "lire ne supprime rien");
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(announcements_in(&dir).is_empty(), "dossier absent");
     }
 }

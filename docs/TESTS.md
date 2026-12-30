@@ -44,7 +44,7 @@ cargo test -p litemcp --no-default-features --features tls
 cargo build --examples --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 cargo tree -p litemcp --no-default-features -e normal --depth 1   # 3 dépendances directes : serde, serde_json, getrandom
-cargo +1.85 check --workspace --all-targets --all-features        # MSRV déclarée
+cargo +1.88 check --workspace --all-targets --all-features        # MSRV déclarée
 ```
 
 ## Ce que la CI couvre réellement
@@ -54,7 +54,7 @@ Relevé dans `.github/workflows/ci.yml` le 2026-11-16 — cinq jobs :
 | Job | Runner | Ce qu'il exécute |
 |---|---|---|
 | `test` | `ubuntu-latest` | `cargo fmt --check` ; clippy `--all-features` ; clippy `--no-default-features` ; `cargo test --workspace --all-features` ; `cargo test --workspace` (configuration par défaut) ; `cargo test --workspace --no-default-features` ; **chaque feature isolée** (`macros`, `schemars`, `auth-sign`, `tls`) en `cargo check` **et** `cargo test` ; `cargo build --examples --all-features` ; simulations du pipeline de publication (dans `cargo test --workspace`, crate `release-tool`) ; rustdoc strict (`RUSTDOCFLAGS=-D warnings`) |
-| `msrv` | `ubuntu-latest`, toolchain 1.85 | `cargo check --workspace --all-targets --all-features` |
+| `msrv` | `ubuntu-latest`, toolchain 1.88 | `cargo check --workspace --all-targets --all-features` |
 | `windows` | `windows-latest` | `cargo clippy --workspace --all-targets --all-features -- -D warnings` ; `cargo test --workspace` **et** `cargo test --workspace --all-features` |
 | `macos` | `macos-latest` | `cargo clippy --workspace --all-targets --all-features -- -D warnings` ; `cargo test --workspace` **et** `cargo test --workspace --all-features` |
 | `advisories` | `ubuntu-latest` | `cargo deny check advisories` |

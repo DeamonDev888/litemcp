@@ -255,10 +255,10 @@ impl TestKeyStore {
 
     /// Révoque une clé inscrite ; sans effet si elle est inconnue.
     pub fn revoke(&self, keyid: &str) {
-        if let Ok(mut keys) = self.keys.write() {
-            if let Some(key) = keys.get_mut(keyid) {
-                key.status = KeyStatus::Revoked;
-            }
+        if let Ok(mut keys) = self.keys.write()
+            && let Some(key) = keys.get_mut(keyid)
+        {
+            key.status = KeyStatus::Revoked;
         }
     }
 

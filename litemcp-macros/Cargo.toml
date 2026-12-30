@@ -1,8 +1,8 @@
 [package]
 name = "litemcp-macros"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Macros procédurales de LiteMCP (#[tool]/#[resource]/#[prompt]) — feature « macros » du crate litemcp."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/DeamonDev888/litemcp"

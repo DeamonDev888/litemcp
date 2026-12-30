@@ -572,16 +572,14 @@ fn error_path_closes_connection_no_desync_possible() {
                 break;
             }
             received.extend_from_slice(&buf[..n]);
-            if expected == 0 {
-                if let Ok(text) = std::str::from_utf8(&received) {
-                    if let Some(pos) = text.find("Content-Length: ") {
-                        let rest = &text[pos + "Content-Length: ".len()..];
-                        let digits: String =
-                            rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-                        let head_len = text.find("\r\n\r\n").map(|p| p + 4).unwrap_or(0);
-                        expected = head_len + digits.parse::<usize>().unwrap_or(0);
-                    }
-                }
+            if expected == 0
+                && let Ok(text) = std::str::from_utf8(&received)
+                && let Some(pos) = text.find("Content-Length: ")
+            {
+                let rest = &text[pos + "Content-Length: ".len()..];
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                let head_len = text.find("\r\n\r\n").map(|p| p + 4).unwrap_or(0);
+                expected = head_len + digits.parse::<usize>().unwrap_or(0);
             }
             if expected > 0 && received.len() >= expected {
                 break;

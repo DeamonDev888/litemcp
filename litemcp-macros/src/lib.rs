@@ -388,22 +388,20 @@ fn doc_before_fn(prefix: &[TokenTree]) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut i = 0;
     while i < prefix.len() {
-        if is_punct(&prefix[i], '#') {
-            if let Some(TokenTree::Group(group)) = prefix.get(i + 1) {
-                if group.delimiter() == Delimiter::Bracket {
-                    let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                    if inner.len() == 3
-                        && matches!(&inner[0], TokenTree::Ident(id) if id.to_string() == "doc")
-                        && is_punct(&inner[1], '=')
-                    {
-                        if let Some(text) = parse_token_string_lit(&inner[2]) {
-                            lines.push(text.trim().to_string());
-                        }
-                    }
-                    i += 2;
-                    continue;
-                }
+        if is_punct(&prefix[i], '#')
+            && let Some(TokenTree::Group(group)) = prefix.get(i + 1)
+            && group.delimiter() == Delimiter::Bracket
+        {
+            let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+            if inner.len() == 3
+                && matches!(&inner[0], TokenTree::Ident(id) if id.to_string() == "doc")
+                && is_punct(&inner[1], '=')
+                && let Some(text) = parse_token_string_lit(&inner[2])
+            {
+                lines.push(text.trim().to_string());
             }
+            i += 2;
+            continue;
         }
         i += 1;
     }
@@ -561,59 +559,59 @@ fn parse_fn_sig(item: &TokenStream, macro_name: &str) -> MacroResult<FnSig> {
     }
     let mut i = 0;
     while i < tokens.len() {
-        if let TokenTree::Ident(ident) = &tokens[i] {
-            if ident.to_string() == "fn" {
-                // B10 (audit 2026-11-25) : la visibilité écrite avant `fn`
-                // est recopiée devant le `register_<nom>` généré.
-                let visibility = visibility_before_fn(&tokens[..i]);
-                let doc = doc_before_fn(&tokens[..i]);
-                let Some(TokenTree::Ident(fn_ident)) = tokens.get(i + 1) else {
-                    return Err(Diag::at(
-                        format!("{macro_name} : nom de fonction attendu après `fn`"),
-                        ident.span(),
-                    ));
-                };
-                let name = fn_ident.to_string();
-                let mut j = i + 2;
-                while j < tokens.len() {
-                    // Génériques (`fn foo<T: Fn(u8)>(…)`) : un `<` avant la
-                    // liste de paramètres — non supportés. Erreur explicite
-                    // plutôt qu'un mauvais découpage : sans ce garde, la
-                    // parenthèse d'une borne `Fn(u8)` serait prise pour la
-                    // liste de paramètres et l'erreur de compilation
-                    // résultante n'aurait aucun rapport avec la cause.
-                    if is_punct(&tokens[j], '<') {
-                        return Err(Diag::at(
-                            format!(
-                                "{macro_name} : les fonctions génériques ne sont pas supportées — \
-                                 les types de paramètres doivent être concrets"
-                            ),
-                            tokens[j].span(),
-                        ));
-                    }
-                    if let TokenTree::Group(group) = &tokens[j] {
-                        if group.delimiter() == Delimiter::Parenthesis {
-                            let param_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
-                            let raw_params = split_comma_separated(&param_tokens)
-                                .into_iter()
-                                .filter(|slice| !slice.is_empty())
-                                .map(<[TokenTree]>::to_vec)
-                                .collect();
-                            return Ok(FnSig {
-                                name,
-                                visibility,
-                                doc,
-                                raw_params,
-                            });
-                        }
-                    }
-                    j += 1;
-                }
+        if let TokenTree::Ident(ident) = &tokens[i]
+            && ident.to_string() == "fn"
+        {
+            // B10 (audit 2026-11-25) : la visibilité écrite avant `fn`
+            // est recopiée devant le `register_<nom>` généré.
+            let visibility = visibility_before_fn(&tokens[..i]);
+            let doc = doc_before_fn(&tokens[..i]);
+            let Some(TokenTree::Ident(fn_ident)) = tokens.get(i + 1) else {
                 return Err(Diag::at(
-                    format!("{macro_name} : liste de paramètres attendue pour `{name}`"),
+                    format!("{macro_name} : nom de fonction attendu après `fn`"),
                     ident.span(),
                 ));
+            };
+            let name = fn_ident.to_string();
+            let mut j = i + 2;
+            while j < tokens.len() {
+                // Génériques (`fn foo<T: Fn(u8)>(…)`) : un `<` avant la
+                // liste de paramètres — non supportés. Erreur explicite
+                // plutôt qu'un mauvais découpage : sans ce garde, la
+                // parenthèse d'une borne `Fn(u8)` serait prise pour la
+                // liste de paramètres et l'erreur de compilation
+                // résultante n'aurait aucun rapport avec la cause.
+                if is_punct(&tokens[j], '<') {
+                    return Err(Diag::at(
+                        format!(
+                            "{macro_name} : les fonctions génériques ne sont pas supportées — \
+                                 les types de paramètres doivent être concrets"
+                        ),
+                        tokens[j].span(),
+                    ));
+                }
+                if let TokenTree::Group(group) = &tokens[j]
+                    && group.delimiter() == Delimiter::Parenthesis
+                {
+                    let param_tokens: Vec<TokenTree> = group.stream().into_iter().collect();
+                    let raw_params = split_comma_separated(&param_tokens)
+                        .into_iter()
+                        .filter(|slice| !slice.is_empty())
+                        .map(<[TokenTree]>::to_vec)
+                        .collect();
+                    return Ok(FnSig {
+                        name,
+                        visibility,
+                        doc,
+                        raw_params,
+                    });
+                }
+                j += 1;
             }
+            return Err(Diag::at(
+                format!("{macro_name} : liste de paramètres attendue pour `{name}`"),
+                ident.span(),
+            ));
         }
         i += 1;
     }
@@ -898,10 +896,11 @@ fn split_type_path(tokens: &[TokenTree]) -> Option<(String, Option<Vec<TokenTree
 
 /// Si `tokens` représente `Option<T>`, renvoie `(T, true)` ; sinon `(tokens, false)`.
 fn strip_option_tokens(tokens: &[TokenTree]) -> (Vec<TokenTree>, bool) {
-    if let Some((ident, Some(inner))) = split_type_path(tokens) {
-        if ident == "Option" && !inner.is_empty() {
-            return (inner, true);
-        }
+    if let Some((ident, Some(inner))) = split_type_path(tokens)
+        && ident == "Option"
+        && !inner.is_empty()
+    {
+        return (inner, true);
     }
     (tokens.to_vec(), false)
 }
@@ -1163,33 +1162,34 @@ fn parse_numeric_lit(raw: &str, negative: bool) -> Option<DefaultLit> {
     for suffix in [
         "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "",
     ] {
-        if let Some(digits) = clean.strip_suffix(suffix) {
-            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-                let signed = if negative {
-                    format!("-{digits}")
-                } else {
-                    digits.to_string()
-                };
-                if let Ok(n) = signed.parse::<i128>() {
-                    return Some(DefaultLit::Int(n));
-                }
+        if let Some(digits) = clean.strip_suffix(suffix)
+            && !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            let signed = if negative {
+                format!("-{digits}")
+            } else {
+                digits.to_string()
+            };
+            if let Ok(n) = signed.parse::<i128>() {
+                return Some(DefaultLit::Int(n));
             }
         }
     }
     // Flottant décimal avec suffixe optionnel (`2.5`, `2.5f64`, `1e5`…).
     for suffix in ["f32", "f64", ""] {
-        if let Some(num) = clean.strip_suffix(suffix) {
-            if num.contains('.') || num.contains('e') || num.contains('E') {
-                let signed = if negative {
-                    format!("-{num}")
-                } else {
-                    num.to_string()
-                };
-                if let Ok(f) = signed.parse::<f64>() {
-                    if f.is_finite() {
-                        return Some(DefaultLit::Float(f));
-                    }
-                }
+        if let Some(num) = clean.strip_suffix(suffix)
+            && (num.contains('.') || num.contains('e') || num.contains('E'))
+        {
+            let signed = if negative {
+                format!("-{num}")
+            } else {
+                num.to_string()
+            };
+            if let Ok(f) = signed.parse::<f64>()
+                && f.is_finite()
+            {
+                return Some(DefaultLit::Float(f));
             }
         }
     }

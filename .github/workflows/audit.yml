@@ -1,0 +1,22 @@
+name: Audit
+
+# Un avis RustSec peut paraître sans qu'aucun commit n'arrive : la CI, liée aux
+# push, ne le verrait pas. Passage hebdomadaire, et à la demande.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: taiki-e/install-action@98b24ef8830c90613ec3b57343df3abde2b66e56 # cargo-deny
+        with:
+          tool: cargo-deny
+      - name: Advisories
+        run: cargo deny check advisories
