@@ -273,7 +273,7 @@ Toutes les méthodes du builder sont optionnelles et posent le défaut ci-dessou
 | `.allow_origins(&[…])` / `.allow_preflight_header(h)` | vide | origines autorisées en cross-origin (préflight `204`, ACAO echoé, jamais `*`, `Access-Control-Allow-Headers` calculé au bind) — valide aussi la garde anti-DNS-rebinding ([Limites](#limites)) |
 | `.tool_timeout(d)` / `.no_tool_timeout()` | **30 s** / — | délai des handlers → `isError`/`-32603` data `timeout` ; le thread n'est pas tué ; `.no_tool_timeout()` revient à « illimité » (désactive le plafond de 256 threads de handlers) |
 | `.on_request(hook)` | aucun | verrou par requête **avant la lecture du corps** : `401`/`403`/`429` |
-| `.announce()` / `.anti_zombie()` | désactivées | annonce JSON dans `%TEMP%/litemcp-registry/` ; sweep du registre (retrait sur preuve d'identité, ou après 24 h pour une annonce locale muette) + drain borné |
+| `.announce()` / `.anti_zombie()` | désactivées | annonce JSON dans `%TEMP%/litemcp-registry/`, relue par `registry::announcements()` ; sweep du registre (retrait sur preuve d'identité, ou après 24 h pour une annonce locale muette) + drain borné |
 | `.request_state_ttl(d)` / `.request_state_key(k)` | 10 min / aléatoire | état MRTR : TTL et clé HMAC partagée en flotte (clé vide → panique) |
 | `.max_response_bytes(n)` / `.legacy(true)` | 16 Mio / strict | plafond de réponse (`-32603`) ; mode de tolérance (appel nu, `initialize`/`ping`) |
 | Limites de transport | corps 1 Mio · 64 en-têtes · 16 Kio/ligne · 256 connexions · 256 threads | `413` · `431` · `431` · `503` · `rate_limited`/`overloaded` |
