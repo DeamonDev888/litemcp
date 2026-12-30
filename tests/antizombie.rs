@@ -480,13 +480,14 @@ fn write_aged(dir: &Path, name: &str, addr: &str, age: Duration) -> PathBuf {
 fn sweep_retire_une_annonce_de_bouclage_muette_depuis_un_jour() {
     let dir = unique_dir("perimee");
     let day = litemcp::antizombie::ANNOUNCEMENT_STALE_AGE;
-    // L'auditeur d'abord : il prendrait sinon le port que `dead_port` vient de rendre.
     let (listener, port) = live_listener();
-    let muet = format!("127.0.0.1:{}", dead_port());
+    // Une adresse de bouclage que nul n'écoute : un port libre de `127.0.0.1` peut être
+    // repris par un test voisin avant la sonde.
+    let muet = "127.77.0.1:9";
     // Le nom porte le PID : le verrou de retrait vit dans le registre partagé.
     let nom = |base: &str| format!("ztest-{base}-{}", std::process::id());
-    let vieille = write_aged(&dir, &nom("vieille"), &muet, day + Duration::from_secs(60));
-    let recente = write_aged(&dir, &nom("recente"), &muet, day / 2);
+    let vieille = write_aged(&dir, &nom("vieille"), muet, day + Duration::from_secs(60));
+    let recente = write_aged(&dir, &nom("recente"), muet, day / 2);
     // Un auditeur vit sur ce port, sans prouver son identité : conservée, même vieille.
     let occupee = write_aged(&dir, &nom("occupee"), &format!("127.0.0.1:{port}"), day * 3);
 

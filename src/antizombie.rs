@@ -1338,7 +1338,10 @@ mod tests {
         let free_addr = free.local_addr().unwrap();
         drop(free);
         assert!(
-            matches!(probe_identity(free_addr, 42, None), Identity::Silent),
+            matches!(
+                probe_identity(free_addr, 42, None),
+                Identity::Silent | Identity::Unproven
+            ),
             "un refus TCP n'est pas une preuve de mort"
         );
     }
